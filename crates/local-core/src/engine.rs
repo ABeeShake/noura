@@ -236,18 +236,6 @@ pub struct WorkspaceEngine {
 pub const DEFAULT_PLUGINS: [&str; 2] = ["calendar", "tasks"];
 
 impl WorkspaceEngine {
-    pub fn create(root: impl AsRef<Path>) -> Result<Self> {
-        let app_data = crate::default_app_data_dir().ok_or_else(|| {
-            CoreError::new(
-                "app_data_unavailable",
-                ErrorCategory::Filesystem,
-                "The operating system application-data directory is unavailable",
-                "workspace_create",
-            )
-        })?;
-        Self::create_with_app_data(root, app_data)
-    }
-
     pub fn create_with_app_data(
         root: impl AsRef<Path>,
         app_data: impl AsRef<Path>,
@@ -376,18 +364,6 @@ impl WorkspaceEngine {
             return Self::open_with_app_data(root, app_data);
         }
         Self::create_with_identity(root, app_data, workspace_id, &DEFAULT_PLUGINS)
-    }
-
-    pub fn open(root: impl AsRef<Path>) -> Result<Self> {
-        let app_data = crate::default_app_data_dir().ok_or_else(|| {
-            CoreError::new(
-                "app_data_unavailable",
-                ErrorCategory::Filesystem,
-                "The operating system application-data directory is unavailable",
-                "workspace_open",
-            )
-        })?;
-        Self::open_with_app_data(root, app_data)
     }
 
     pub fn open_with_app_data(root: impl AsRef<Path>, app_data: impl AsRef<Path>) -> Result<Self> {
