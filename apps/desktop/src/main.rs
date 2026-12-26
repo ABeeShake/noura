@@ -4,7 +4,8 @@
 //! itself once that window's first frame is on screen, and quits. CI runs
 //! it from each installed package. A copy that lacks a plugin it should
 //! ship, or can't start one or the collaboration sandbox, says which and
-//! fails without opening a window.
+//! fails without opening a window. The run gets a workspace and app data of
+//! its own, in the temporary folder.
 //!
 //! `mcp --workspace <folder>` serves that workspace to an AI tool over
 //! stdio instead, with `noura-mcp`. It opens no window and doesn't count as
@@ -36,6 +37,7 @@ mod motion;
 mod notifier;
 mod plugin_files;
 mod recording_window;
+mod smoke;
 mod speech_shell;
 mod spelling;
 mod system;
@@ -84,9 +86,10 @@ const LOG_FILE_BYTES: u64 = 1_000_000;
 const LOG_FILES_KEPT: u64 = 3;
 
 /// Log to the local diagnostic log in `app_data`, which Copy diagnostics
-/// reads, and to the terminal in debug builds. When the log can't open,
-/// messages go to the terminal instead.
-fn start_logging(app_data: &Path) {
+/// reads, and to the terminal in debug builds and smoke runs, whose app
+/// data doesn't last. When the log can't open, messages go to the terminal
+/// instead.
+fn start_logging(app_data: &Path, smoke: bool) {
     use tracing_subscriber::{
         EnvFilter, Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt,
     };
@@ -109,7 +112,7 @@ fn start_logging(app_data: &Path) {
             .with_writer(Mutex::new(file))
             .boxed()
     });
-    let terminal = (cfg!(debug_assertions) || failure.is_some())
+    let terminal = (cfg!(debug_assertions) || smoke || failure.is_some())
         .then(|| fmt::layer().with_writer(std::io::stderr).boxed());
     tracing_subscriber::registry()
         .with(filter)
@@ -199,7 +202,7 @@ fn main() -> ExitCode {
     let smoke = std::env::args_os()
         .skip(1)
         .any(|argument| argument == "--smoke");
-    let smoke = match smoke.then(smoke_checks).transpose() {
+    let smoke = match smoke.then(SmokeRun::prepare).transpose() {
         Ok(checks) => checks,
         Err(failed) => {
             println!("{failed}");
@@ -234,6 +237,31 @@ fn end_process(code: u8) {
 
 #[cfg(not(windows))]
 fn end_process(_code: u8) {}
+
+/// A smoke run whose checks passed: their lines of its report, and the
+/// profile its window opens with.
+struct SmokeRun {
+    checks: String,
+    profile: smoke::Profile,
+}
+
+impl SmokeRun {
+    fn prepare() -> Result<Self, String> {
+        let checks = smoke_checks()?;
+        let profile = smoke::Profile::new()
+            .map_err(|error| format!("{checks}\nTemporary workspace: failed ({error})"))?;
+        Ok(Self { checks, profile })
+    }
+}
+
+/// Where this run keeps its app data: a smoke run in its own profile, and
+/// every other run in this account's.
+fn app_data(smoke: Option<&smoke::Profile>) -> Option<PathBuf> {
+    match smoke {
+        Some(profile) => Some(profile.app_data()),
+        None => app_core::default_app_data_dir(),
+    }
+}
 
 /// The smoke run's lines about the code this copy runs in Wasmtime: the
 /// plugins it ships, each started once, the plugins it downloads, and the
@@ -289,14 +317,14 @@ fn shortcut_argument() -> Result<Option<String>, String> {
     Ok(None)
 }
 
-/// Run the app. `smoke` is the plugin and sandbox lines of a smoke run's
-/// report, and `shortcut` a shortcut to run, as `--toggle-dictation` asks.
-fn run_app(smoke: Option<String>, shortcut: Option<String>) -> eframe::Result {
+/// Run the app. `shortcut` is a shortcut to run, as `--toggle-dictation`
+/// asks.
+fn run_app(smoke: Option<SmokeRun>, shortcut: Option<String>) -> eframe::Result {
     let launched = Instant::now();
-    let app_data = app_core::default_app_data_dir();
+    let app_data = app_data(smoke.as_ref().map(|smoke| &smoke.profile));
     let has_app_data = app_data.is_some();
     let app_data = app_data.unwrap_or_else(|| std::env::temp_dir().join("Noura"));
-    start_logging(&app_data);
+    start_logging(&app_data, smoke.is_some());
     if !has_app_data {
         tracing::warn!("the system has no app data folder; using the temporary folder");
     }
@@ -331,6 +359,7 @@ fn run_app(smoke: Option<String>, shortcut: Option<String>) -> eframe::Result {
         event_loop_builder: Some(Box::new(configure_event_loop)),
         ..Default::default()
     };
+    let checks = smoke.as_ref().map(|smoke| smoke.checks.clone());
     let writes = Arc::new(OnceLock::<PendingWrites>::new());
     let install_at_exit = updates::InstallAtExit::default();
     let closed = eframe::run_native(
@@ -403,7 +432,7 @@ fn run_app(smoke: Option<String>, shortcut: Option<String>) -> eframe::Result {
                     .quitting_on(quit)
                     .checking_spelling_with(spelling::system_spell_checker())
                     .with_window_controls(controls);
-                if let Some(checks) = &smoke {
+                if let Some(checks) = &checks {
                     windows = windows.smoke_test(smoke_report(checks, &updates));
                 }
                 windows.install_menu_bar(creation);

@@ -44,6 +44,8 @@ opener.workspace = true
 rfd.workspace = true
 # NSSpellChecker on macOS and ISpellChecker on Windows; nothing on Linux.
 spell-check = { version = "0.8.1", path = "../../crates/spell-check" }
+# The profile of a smoke run.
+tempfile.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 winit.workspace = true
@@ -115,7 +117,6 @@ futures.workspace = true
 local-core = { version = "0.8.0", path = "../../crates/local-core", features = ["test-hooks"] }
 minisign.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
 
 # The smoke run sends menu shortcuts through AppKit's main menu.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
