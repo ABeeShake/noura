@@ -19,6 +19,7 @@ mod connected_tools_live;
 mod dictation;
 mod egui_link;
 mod escape;
+mod every_file_and_page;
 mod file_drops;
 mod file_viewers;
 mod files_page;
