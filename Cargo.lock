@@ -6701,6 +6701,7 @@ dependencies = [
  "image",
  "jiff",
  "local-core",
+ "plugin-host",
  "reqwest 0.13.4",
  "rusqlite",
  "serde_json",
