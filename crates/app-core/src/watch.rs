@@ -694,9 +694,12 @@ mod tests {
         // A rescan shows a file the watcher missed. The rescan walked the
         // workspace, so the listing doesn't again. The platform may still
         // report the file after the rescan, and then the listing walks to be
-        // safe, so another file gets a turn.
+        // safe, so another file gets a turn. On a busy computer that report
+        // can come seconds later, so each turn waits longer, or it would
+        // meet the report of the file before.
         let mut listed_once = false;
         for turn in 0..10 {
+            std::thread::sleep(Duration::from_millis(200) * turn);
             let missed = format!("Missed {turn}.md");
             std::fs::write(engine.root().join(missed), "# Missed\n").unwrap();
             engine.reconcile().unwrap();
