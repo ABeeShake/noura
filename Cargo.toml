@@ -156,6 +156,9 @@ eframe = { version = "0.37", default-features = false, features = ["accesskit", 
 egui = "0.37"
 egui-wgpu = { version = "0.37", default-features = false }
 egui_kittest = "0.37"
+# Pure-Rust LaTeX math parser and layout engine. MIT OR Apache-2.0
+# (bundled STIX Two fonts are OFL-1.1; data/dvipsnames.tsv is LPPL-1.3c).
+latex-rust = { version = "4.0.2", default-features = false, features = ["std"] }
 # Reads an Orb's schedule triggers, 5-field cron patterns, and finds their
 # times in the device's time zone through jiff. MIT.
 croner = { version = "=4.0.3", default-features = false, features = ["jiff"] }

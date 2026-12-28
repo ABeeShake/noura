@@ -493,7 +493,9 @@ fn editor_for(ctx: &egui::Context, session: &app_core::NoteSession, mac_keys: bo
             ..MdConfig::default()
         }
     };
-    Editor::new(ctx, session.text(), config)
+    let mut editor = Editor::new(ctx, session.text(), config);
+    editor.set_math_renderer(Box::new(crate::math::SvgMathRenderer::new()));
+    editor
 }
 
 /// Why the properties at the top of a Markdown file don't parse, above

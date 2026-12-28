@@ -1,26 +1,256 @@
-use comrak::nodes::AstNode;
+use comrak::nodes::{AstNode, NodeValue};
 use editor_core::blocks::ChildIndex;
 use editor_core::offset_types::{Grapheme, RangeExt, RangeIterExt as _};
 use editor_core::resolvers::EmbeddedNote;
 use editor_core::spans::{InlineSpan, SpanKind};
-use egui::{Pos2, Ui};
+use egui::{Pos2, Rect, Ui};
 
 use crate::MdRender;
-use crate::widget::utils::wrap_layout::{Format, Layout, WrapUnitLayout};
+use crate::resolvers::MathMetrics;
+use crate::widget::utils::wrap_layout::{
+    EmbedKind, Format, Fragment, FragmentContent, FragmentInset, Layout, WrapUnitLayout,
+};
+
+const DISPLAY_MATH_PAD: f32 = 12.0;
+const DISPLAY_MATH_SCALE: f32 = 1.35;
+
+const BARE_DISPLAY_MATH_ENVS: &[&str] = &[
+    "align",
+    "align*",
+    "aligned",
+    "alignat",
+    "alignat*",
+    "alignedat",
+    "gather",
+    "gather*",
+    "gathered",
+    "multline",
+    "multline*",
+    "equation",
+    "equation*",
+    "eqnarray",
+    "eqnarray*",
+    "cases",
+    "dcases",
+    "rcases",
+];
+
+struct DisplayMathSpan {
+    range: (Grapheme, Grapheme),
+    end_line: usize,
+    latex: String,
+    font_size: f32,
+    metrics: MathMetrics,
+}
+
+fn is_bare_display_math_env(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix(r"\begin{") else {
+        return false;
+    };
+    let Some(close) = rest.find('}') else {
+        return false;
+    };
+    let env = &rest[..close];
+    BARE_DISPLAY_MATH_ENVS.contains(&env) && trimmed.ends_with(&format!("\\end{{{env}}}"))
+}
 
 impl<'ast> MdRender {
+    /// Extract unmodified source lines inside `range` within `node`, stripping
+    /// any enclosing blockquote or list prefixes on each line.
+    fn extract_paragraph_lines(
+        &self,
+        node: &'ast AstNode<'ast>,
+        range: (Grapheme, Grapheme),
+    ) -> String {
+        let mut out = String::new();
+        for (i, line_idx) in self.range_lines(range).iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            let line = self.bounds.source_lines[line_idx];
+            let slice = self.node_line(node, line).trim(&range);
+            if !slice.is_empty() {
+                out.push_str(&self.buffer[slice]);
+            }
+        }
+        out
+    }
+
+    fn measure_display_math(
+        &self,
+        node: &'ast AstNode<'ast>,
+        range: (Grapheme, Grapheme),
+        end_line: usize,
+        latex: String,
+    ) -> Option<DisplayMathSpan> {
+        let font_size = self.layout.row_height * DISPLAY_MATH_SCALE;
+        let metrics = self.math.measure(&latex, true, font_size)?;
+        let max_width = self.width(node).max(1.0);
+        let scale = if metrics.width > max_width {
+            max_width / metrics.width
+        } else {
+            1.0
+        };
+        let scaled = MathMetrics {
+            width: metrics.width * scale,
+            ascent: metrics.ascent * scale,
+            descent: metrics.descent * scale,
+        };
+        Some(DisplayMathSpan {
+            range,
+            end_line,
+            latex,
+            font_size: font_size * scale,
+            metrics: scaled,
+        })
+    }
+
+    /// A standalone bare AMS display math environment paragraph such as
+    /// `\begin{align}...\end{align}` without surrounding `$$`.
+    fn bare_env_math_block(&self, node: &'ast AstNode<'ast>) -> Option<DisplayMathSpan> {
+        if self.node_revealed(node) {
+            return None;
+        }
+        let node_range = self.node_range(node);
+        let raw = self.extract_paragraph_lines(node, node_range);
+        if !is_bare_display_math_env(&raw) {
+            return None;
+        }
+        let node_lines = self.node_lines(node);
+        let end_line = node_lines.end().saturating_sub(1);
+        self.measure_display_math(node, node_range, end_line, raw)
+    }
+
+    /// A `$$...$$` display-math child starting on `line_idx` that occupies
+    /// its own line(s) with only whitespace before its opening `$$` and after
+    /// its closing `$$`.
+    fn display_math_on_line(
+        &self,
+        node: &'ast AstNode<'ast>,
+        children: &ChildIndex<'ast>,
+        line_idx: usize,
+    ) -> Option<DisplayMathSpan> {
+        let line = self.bounds.source_lines[line_idx];
+        let node_line = self.node_line(node, line);
+        let child = children.touching(node_line).iter().copied().find(|&c| {
+            matches!(&c.data.borrow().value, NodeValue::Math(m) if m.display_math)
+                && self.range_lines(self.node_range(c)).start() == line_idx
+        })?;
+        if self.node_revealed(child) {
+            return None;
+        }
+        let child_range = self.node_range(child);
+        let child_lines = self.range_lines(child_range);
+        let end_line = child_lines.end().checked_sub(1)?;
+        let end_node_line = self.node_line(node, self.bounds.source_lines[end_line]);
+        if !self.buffer[(
+            node_line.start(),
+            child_range.start().max(node_line.start()),
+        )]
+            .trim()
+            .is_empty()
+            || !self.buffer[(
+                child_range.end().min(end_node_line.end()),
+                end_node_line.end(),
+            )]
+                .trim()
+                .is_empty()
+        {
+            return None;
+        }
+        let [open, close] = self.math_delimiters(child);
+        let raw_range = (open.end(), close.start().max(open.end()));
+        let latex = self.extract_paragraph_lines(node, raw_range);
+        self.measure_display_math(node, child_range, end_line, latex)
+    }
+
+    fn show_display_math_span(
+        &mut self,
+        ui: &mut Ui,
+        node: &'ast AstNode<'ast>,
+        line: (Grapheme, Grapheme),
+        top_left: Pos2,
+        span: DisplayMathSpan,
+    ) -> f32 {
+        let available_width = self.width(node);
+        let block_height =
+            span.metrics.height().max(self.layout.row_height) + 2.0 * DISPLAY_MATH_PAD;
+        let block_rect = Rect::from_min_size(top_left, egui::vec2(available_width, block_height));
+        let formula_x = top_left.x + ((available_width - span.metrics.width) * 0.5).max(0.0);
+        let formula_y = top_left.y + (block_height - span.metrics.height()) * 0.5;
+        let formula_rect = Rect::from_min_size(
+            egui::pos2(formula_x, formula_y),
+            egui::vec2(span.metrics.width, span.metrics.height()),
+        );
+        let color = self.theme.neutral_fg();
+        let math_ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(formula_rect));
+        self.math.show(
+            math_ui,
+            &span.latex,
+            true,
+            span.font_size,
+            color,
+            formula_rect,
+        );
+        self.show_block_line_prefixes(ui, node, line, top_left, block_height);
+        self.fragments.push(Fragment {
+            rect: block_rect,
+            content_inset: FragmentInset::default(),
+            source_range: span.range,
+            style_stack: Vec::new(),
+            content: FragmentContent::Embed {
+                url: span.latex.clone(),
+                kind: EmbedKind::Math {
+                    display: true,
+                    font_size_bits: span.font_size.to_bits(),
+                    color,
+                },
+            },
+            atomic: true,
+            interaction: None,
+            far: false,
+        });
+        self.bounds.wrap_lines.push(span.range);
+        ui.ctx()
+            .accesskit_node_builder(ui.scope_id().with(("md_embed", span.range)), |access| {
+                access.set_role(egui::accesskit::Role::Math);
+                access.set_label(span.latex);
+                access.set_bounds(egui::accesskit::Rect {
+                    x0: block_rect.min.x.into(),
+                    y0: block_rect.min.y.into(),
+                    x1: block_rect.max.x.into(),
+                    y1: block_rect.max.y.into(),
+                });
+            });
+        block_height
+    }
+
     pub fn height_paragraph(&self, node: &'ast AstNode<'ast>) -> f32 {
+        if let Some(span) = self.bare_env_math_block(node) {
+            return span.metrics.height().max(self.layout.row_height) + 2.0 * DISPLAY_MATH_PAD;
+        }
         let mut result = 0.;
         let children = self.child_index(node);
+        let node_lines = self.node_lines(node);
         let last_line_idx = self.node_last_line_idx(node);
-        for line_idx in self.node_lines(node).iter() {
-            let line = self.bounds.source_lines[line_idx];
-            let node_line = self.node_line(node, line);
-
-            result += self.height_paragraph_line(node, &children, node_line);
-
-            if line_idx != last_line_idx {
-                result += self.layout.block_spacing;
+        let mut line_idx = node_lines.start();
+        while line_idx < node_lines.end() {
+            if let Some(span) = self.display_math_on_line(node, &children, line_idx) {
+                result +=
+                    span.metrics.height().max(self.layout.row_height) + 2.0 * DISPLAY_MATH_PAD;
+                if span.end_line != last_line_idx {
+                    result += self.layout.block_spacing;
+                }
+                line_idx = span.end_line + 1;
+            } else {
+                let line = self.bounds.source_lines[line_idx];
+                let node_line = self.node_line(node, line);
+                result += self.height_paragraph_line(node, &children, node_line);
+                if line_idx != last_line_idx {
+                    result += self.layout.block_spacing;
+                }
+                line_idx += 1;
             }
         }
 
@@ -171,18 +401,29 @@ impl<'ast> MdRender {
     }
 
     pub fn show_paragraph(&mut self, ui: &mut Ui, node: &'ast AstNode<'ast>, mut top_left: Pos2) {
+        if let Some(span) = self.bare_env_math_block(node) {
+            let first_line = self.bounds.source_lines[self.node_lines(node).start()];
+            self.show_display_math_span(ui, node, first_line, top_left, span);
+            return;
+        }
         let children = self.child_index(node);
-        for line in self.node_lines(node).iter() {
-            let line = self.bounds.source_lines[line];
-            let node_line = self.node_line(node, line);
-
-            let line_height = self.height_paragraph_line(node, &children, node_line);
-
-            self.show_paragraph_line(ui, node, &children, top_left, node_line);
-            self.show_block_line_prefixes(ui, node, line, top_left, self.layout.row_height);
-            top_left.y += line_height;
-
-            top_left.y += self.layout.block_spacing;
+        let node_lines = self.node_lines(node);
+        let mut line_idx = node_lines.start();
+        while line_idx < node_lines.end() {
+            let line = self.bounds.source_lines[line_idx];
+            if let Some(span) = self.display_math_on_line(node, &children, line_idx) {
+                let end_line = span.end_line;
+                let block_height = self.show_display_math_span(ui, node, line, top_left, span);
+                top_left.y += block_height + self.layout.block_spacing;
+                line_idx = end_line + 1;
+            } else {
+                let node_line = self.node_line(node, line);
+                let line_height = self.height_paragraph_line(node, &children, node_line);
+                self.show_paragraph_line(ui, node, &children, top_left, node_line);
+                self.show_block_line_prefixes(ui, node, line, top_left, self.layout.row_height);
+                top_left.y += line_height + self.layout.block_spacing;
+                line_idx += 1;
+            }
         }
     }
 
