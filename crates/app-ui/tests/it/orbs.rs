@@ -33,7 +33,6 @@ use support::{
 struct Opened {
     harness: Ui,
     root: PathBuf,
-    system: std::sync::Arc<FakeSystem>,
     /// The Anthropic provider's ID.
     claude: String,
     _folders: (tempfile::TempDir, tempfile::TempDir),
@@ -87,7 +86,6 @@ fn opened() -> Option<Opened> {
     Some(Opened {
         harness,
         root,
-        system,
         claude,
         _folders: (app_data, parent),
     })
@@ -117,6 +115,37 @@ fn expanded(harness: &Ui, name: &str) -> Option<bool> {
         .accesskit_node()
         .data()
         .is_expanded()
+}
+
+/// Open the Settings sub-view of the side panel `panel`.
+fn open_settings(harness: &mut Ui, panel: &str) {
+    harness
+        .get_by_role_and_label(Role::Complementary, panel)
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    settle(harness);
+    wait_until(harness, |harness| {
+        harness
+            .query_by_role_and_label(Role::Complementary, panel)
+            .is_some_and(|p| p.query_by_role_and_label(Role::Button, "Back").is_some())
+    });
+}
+
+/// Return from the Settings sub-view of `panel` back to Profile.
+fn back_to_profile(harness: &mut Ui, panel: &str) {
+    harness
+        .get_by_role_and_label(Role::Complementary, panel)
+        .get_by_role_and_label(Role::Button, "Back")
+        .click();
+    settle(harness);
+    wait_until(harness, |harness| {
+        harness
+            .query_by_role_and_label(Role::Complementary, panel)
+            .is_some_and(|p| {
+                p.query_by_role_and_label(Role::Button, "Settings")
+                    .is_some()
+            })
+    });
 }
 
 /// Open the Model picker of the panel `panel`, find `model` by typing its
@@ -377,6 +406,7 @@ fn the_panels_model_and_effort_menus_write_the_orbs_file() {
             .query_by_role_and_label(Role::Complementary, "Meetings")
             .is_some()
     });
+    open_settings(harness, "Meetings");
 
     pick_model(harness, "Meetings", "Claude", "Claude Opus 5.6");
     wait_until(harness, |_| {
@@ -408,8 +438,8 @@ fn the_panels_model_and_effort_menus_write_the_orbs_file() {
     assert_eq!(meetings.model.as_deref(), Some("claude-opus-5-6"));
     assert_eq!(meetings.effort, Some(AiEffort::High));
 
-    // Its triggers read as plain words, while its file keeps them as
-    // they are.
+    // Its triggers read as plain words in Profile's Routines list, while its
+    // file keeps them as they are.
     let app = harness.state_mut().app_mut();
     app.update_orb(
         &meetings.id,
@@ -430,6 +460,7 @@ fn the_panels_model_and_effort_menus_write_the_orbs_file() {
         &meetings.revision,
     )
     .unwrap();
+    back_to_profile(harness, "Meetings");
     wait_until(harness, |harness| {
         harness
             .query_by_role_and_label(Role::List, "Routines")
@@ -445,6 +476,7 @@ fn the_panels_model_and_effort_menus_write_the_orbs_file() {
 
     // A model that takes no effort has no menu for it, and the choice stays
     // for the next model.
+    open_settings(harness, "Meetings");
     pick_model(harness, "Meetings", "Local", "llama3");
     wait_until(harness, |_| {
         orb_file(&opened.root, "Meetings").contains("model: llama3")
@@ -487,6 +519,7 @@ fn a_model_without_a_known_effort_starts_at_default() {
         .get_by_role_and_label(Role::ListBoxOption, "Meetings")
         .click();
     settle(harness);
+    open_settings(harness, "Meetings");
     pick_model(harness, "Meetings", "Neuralwatt", "Kimi K3.1 Pro");
     let shows = |harness: &Ui, level: &str| {
         harness
@@ -694,6 +727,11 @@ fn the_activity_list_shows_runs_newest_first_with_what_started_each_and_how_it_e
             .click();
         settle(harness);
     }
+    harness
+        .get_by_role_and_label(Role::Complementary, "Meetings")
+        .get_by_role_and_label(Role::Button, "Activity")
+        .click();
+    settle(harness);
     let shown = |harness: &Ui| -> Vec<(String, String)> {
         harness
             .query_by_role_and_label(Role::ListBox, "Runs")
@@ -969,10 +1007,11 @@ fn an_orbs_message_box_holds_no_model_or_access_and_its_chat_shows_a_bare_one_in
         .get_by_role_and_label(Role::ListBoxOption, "Meetings")
         .click();
     settle(harness);
-    // The Orb keeps its model and its access in its panel, and its
-    // message box holds neither.
+    // The Orb keeps its model and its access in its Settings sub-view, and
+    // its message box holds neither.
     let form = harness.get_by_role_and_label(Role::Form, "Message Meetings");
     assert!(form.query_by_role(Role::ComboBox).is_none());
+    open_settings(harness, "Meetings");
     wait_until(harness, |harness| {
         harness
             .query_by_role_and_label(Role::Complementary, "Meetings")
@@ -1096,12 +1135,63 @@ fn new_chat_opens_clean_chat_chrome() {
     assert_eq!(draft.accesskit_node().is_selected(), Some(true));
 }
 
+/// A provider that calls `suggest_routine` once, then says "Done.".
+struct SuggestsRoutine;
+
+impl AiStreamer for SuggestsRoutine {
+    fn stream(
+        &self,
+        request: ResolvedAiStreamRequest,
+    ) -> Pin<Box<dyn Future<Output = app_core::ai_client::Result<AiProviderEventStream>> + Send + '_>>
+    {
+        let already_called = request
+            .messages
+            .iter()
+            .any(|message| message.role == "tool");
+        Box::pin(async move {
+            let events = if already_called {
+                vec![
+                    AiProviderStreamEvent::TextDelta("All set.".to_owned()),
+                    AiProviderStreamEvent::Completed {
+                        usage: None,
+                        stop_reason: None,
+                        tool_calls: Vec::new(),
+                    },
+                ]
+            } else {
+                vec![AiProviderStreamEvent::Completed {
+                    usage: None,
+                    stop_reason: Some(app_core::ai_client::AiStopReason::ToolCall {
+                        raw: "tool_use".to_owned(),
+                    }),
+                    tool_calls: vec![app_core::ai_client::AiToolCall {
+                        call_id: "call_routine_1".to_owned(),
+                        name: "suggest_routine".to_owned(),
+                        arguments: serde_json::json!({
+                            "title": "Morning check",
+                            "when": "weekdays at 9:00",
+                            "task": "List the tasks due today."
+                        }),
+                    }],
+                }]
+            };
+            let stream: AiProviderEventStream =
+                Box::pin(futures::stream::iter(events.into_iter().map(Ok)));
+            Ok(stream)
+        })
+    }
+}
+
 #[test]
 fn a_new_orb_is_told_what_to_do_and_then_takes_a_routine() {
     let Some(mut opened) = opened() else {
         return;
     };
     let harness = &mut opened.harness;
+    harness
+        .state_mut()
+        .app_mut()
+        .set_ai_client(std::sync::Arc::new(SuggestsRoutine));
     harness
         .state_mut()
         .app_mut()
@@ -1119,36 +1209,36 @@ fn a_new_orb_is_told_what_to_do_and_then_takes_a_routine() {
             .is_some()
     });
     let panel = harness.get_by_role_and_label(Role::Complementary, "Meetings");
-    // What it should do comes first, right after its name.
+    // Profile shows About + Suggested ("Create a routine"), with Routines
+    // hidden while empty and Model/Access tucked behind Settings.
     let name = panel.get_by_role_and_label(Role::TextInput, "Name");
-    let task = panel.get_by_role_and_label(Role::MultilineTextInput, WHAT_TO_DO);
-    let model = panel.get_by_role_and_label(Role::ComboBox, "Model");
-    assert!(name.rect().bottom() <= task.rect().top());
-    assert!(task.rect().bottom() <= model.rect().top());
-    panel.get_by_role_and_label(Role::Heading, "Routines");
+    let about = panel.get_by_role_and_label(Role::MultilineTextInput, WHAT_TO_DO);
+    assert!(name.rect().bottom() <= about.rect().top());
+    assert!(
+        panel
+            .query_by_role_and_label(Role::Heading, "Routines")
+            .is_none()
+    );
+    assert!(
+        panel
+            .query_by_role_and_label(Role::ComboBox, "Model")
+            .is_none()
+    );
+    panel.get_by_role_and_label(Role::Heading, "Suggested");
+    panel.get_by_role_and_label(Role::Button, "Hide");
+    panel.get_by_role_and_label(Role::Button, "Close");
 
-    // With nothing to do, a routine says what's missing and isn't added.
-    add_routine(harness, "Weekdays at 9:00");
-    wait_until(harness, |harness| {
-        harness
-            .query_all_by_label_contains("Tell this Orb what to do before you add a routine.")
-            .next()
-            .is_some()
-    });
-    assert!(orb_file(&opened.root, "Meetings").contains("triggers: []"));
-
-    // The answer clears it once you leave the field, before you try again.
-    support::orbs::write(harness, WHAT_TO_DO, "List the tasks due today.");
-    harness
-        .get_by_role_and_label(Role::TextInput, "Name")
+    // Clicking "Create a routine" starts a routine conversationally, even
+    // while About is empty.
+    panel
+        .get_by_role_and_label(Role::Button, "Create a routine")
         .click();
     wait_until(harness, |harness| {
         harness
-            .query_all_by_label_contains("Tell this Orb what to do before you add a routine.")
-            .next()
-            .is_none()
+            .query_by_role_and_label(Role::Button, "Allow")
+            .is_some()
     });
-    add_routine(harness, "Weekdays at 9:00");
+    harness.get_by_role_and_label(Role::Button, "Allow").click();
     wait_until(harness, |harness| {
         harness
             .query_by_role_and_label(Role::List, "Routines")
@@ -1156,61 +1246,80 @@ fn a_new_orb_is_told_what_to_do_and_then_takes_a_routine() {
                 list.query_all(By::new().role(Role::ListItem))
                     .filter_map(|node| node.accesskit_node().label())
                     .collect::<Vec<_>>()
-                    == ["Weekdays at 9:00"]
+                    == ["Morning check"]
             })
     });
-    let file = orb_file(&opened.root, "Meetings");
-    assert!(file.contains("- schedule 0 9 * * 1-5"), "{file}");
-    assert!(file.ends_with("---\nList the tasks due today.\n"), "{file}");
-
-    // You chose it here, so nothing waits for your review, and it runs
-    // when its time comes.
-    let app = harness.state_mut().app_mut();
-    assert!(app.orb_review().is_none());
-    assert_eq!(app.orbs().unwrap()[1].state, app_core::AiOrbState::Idle);
-    app.set_ai_client(std::sync::Arc::new(Answering));
-    let week = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24 * 4);
-    opened.system.set_now(&week.to_string());
-    let harness = &mut opened.harness;
-    harness.state_mut().app_mut().check_orbs();
+    // Quiet centered milestone renders in the thread, Suggested disappears,
+    // and the Orb stays Idle with its About body untouched.
     wait_until(harness, |harness| {
         harness
-            .query_by_role_and_label(Role::ListBox, "Runs")
-            .is_some_and(|list| {
-                list.query_all_by_label_contains("Schedule")
-                    .next()
-                    .is_some()
-            })
+            .query_by_role_and_label(Role::Label, "Created routine Morning check")
+            .is_some()
     });
+    let panel = harness.get_by_role_and_label(Role::Complementary, "Meetings");
+    assert!(
+        panel
+            .query_by_role_and_label(Role::Heading, "Suggested")
+            .is_none()
+    );
+    let file = orb_file(&opened.root, "Meetings");
+    assert!(file.contains("title: Morning check"), "{file}");
+    assert!(file.contains("trigger: schedule 0 9 * * 1-5"), "{file}");
+    assert!(file.contains("enabled: true"), "{file}");
+    assert!(file.ends_with("---\n"), "{file}");
 
-    // Its Remove button takes it away again.
-    harness
-        .get_by_role_and_label(Role::Button, "Remove Weekdays at 9:00")
+    // Toggling the routine switch off and back on signs silently.
+    panel
+        .get_by_role_and_label(Role::Switch, "Morning check")
         .click();
-    wait_until(harness, |harness| {
-        orb_file(&opened.root, "Meetings").contains("triggers: []")
-            && harness
-                .query_by_role_and_label(Role::List, "Routines")
-                .is_none()
+    wait_until(harness, |_| {
+        orb_file(&opened.root, "Meetings").contains("enabled: false")
     });
-}
-
-/// The field for what an Orb should do.
-const WHAT_TO_DO: &str = "What should this Orb do?";
-
-/// Choose `routine` from the open panel's Create a routine menu.
-fn add_routine(harness: &mut Ui, routine: &str) {
+    let harness = &mut opened.harness;
+    assert!(harness.state().app().orb_review().is_none());
     harness
         .get_by_role_and_label(Role::Complementary, "Meetings")
-        .get_by_role_and_label(Role::Button, "Create a routine")
+        .get_by_role_and_label(Role::Switch, "Morning check")
         .click();
-    settle(harness);
+    wait_until(harness, |_| {
+        orb_file(&opened.root, "Meetings").contains("enabled: true")
+    });
+
+    // Removing the routine hides Routines and brings Suggested back.
+    let harness = &mut opened.harness;
     harness
-        .get_by_role_and_label(Role::Menu, "Create a routine")
-        .get_by_role_and_label(Role::MenuItem, routine)
+        .get_by_role_and_label(Role::Button, "Remove Morning check")
+        .click();
+    wait_until(harness, |harness| {
+        harness
+            .query_by_role_and_label(Role::List, "Routines")
+            .is_none()
+            && harness
+                .query_by_role_and_label(Role::Heading, "Suggested")
+                .is_some()
+    });
+
+    // Hide dismisses Suggested, and Close `×` closes the side panel.
+    harness
+        .get_by_role_and_label(Role::Complementary, "Meetings")
+        .get_by_role_and_label(Role::Button, "Hide")
+        .click();
+    wait_until(harness, |harness| {
+        harness
+            .query_by_role_and_label(Role::Heading, "Suggested")
+            .is_none()
+    });
+    harness
+        .get_by_role_and_label(Role::Complementary, "Meetings")
+        .get_by_role_and_label(Role::Button, "Close")
         .click();
     settle(harness);
+    assert_eq!(expanded(harness, "Meetings"), Some(false));
+    assert!(harness.query_by_role(Role::Complementary).is_none());
 }
+
+/// The field for what an Orb should do (About).
+const WHAT_TO_DO: &str = "Add a description";
 
 #[test]
 fn what_an_orb_should_do_never_overwrites_a_change_made_elsewhere() {

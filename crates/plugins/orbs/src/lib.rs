@@ -19,7 +19,10 @@ mod sources;
 #[path = "../../chat/src/steps.rs"]
 mod steps;
 
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Mutex,
+};
 
 use plugin_sdk::{
     Command, Error, Event, KernelEvent, Node, ObjectType, Page, Plugin,
@@ -32,12 +35,22 @@ use schemas::{ORB, ORB_RUN, ORB_RUN_SCHEMA, ORB_SCHEMA};
 /// The Orbs page.
 const PAGE: &str = "orbs";
 
+/// Which sub-view the Orb's right side panel shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelView {
+    Profile,
+    Activity,
+    Settings,
+}
+
 /// What the Orbs page remembers between calls.
 struct State {
     /// The custom Orb the page shows, if one is picked.
     orb: Option<String>,
     /// Whether the Orb's side panel shows.
     panel: bool,
+    /// Which sub-view the Orb's side panel shows.
+    panel_view: PanelView,
     /// The run of the last message sent to each Orb, by Orb ID.
     runs: BTreeMap<String, String>,
     /// Text restored to an Orb's message box after a send didn't go out, by
@@ -64,14 +77,15 @@ struct State {
     follows: Option<(String, String)>,
     /// The Orb whose Activity lists every run.
     all_runs: Option<String>,
-    /// Whether the Suggested section shows every suggestion.
-    suggestion_open: bool,
+    /// Orbs whose Suggested section you hid in this session.
+    suggested_hidden: BTreeSet<String>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     orb: None,
-    // An Orb's settings show beside its chat until you close them.
+    // An Orb's profile shows beside its chat until you close it.
     panel: true,
+    panel_view: PanelView::Profile,
     runs: BTreeMap::new(),
     drafts: BTreeMap::new(),
     unsent: BTreeMap::new(),
@@ -83,7 +97,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     run: None,
     follows: None,
     all_runs: None,
-    suggestion_open: false,
+    suggested_hidden: BTreeSet::new(),
 });
 
 fn state() -> std::sync::MutexGuard<'static, State> {

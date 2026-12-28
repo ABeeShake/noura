@@ -303,6 +303,10 @@ impl Ai {
             lock(&self.state).questions.retain(|known| known.run != id);
             return Err(gone());
         };
+        self.clear_unread_divider(&record.chat_id);
+        if record.orb_id != orb::DEFAULT_ORB_ID {
+            self.clear_unread_divider(&record.orb_id);
+        }
         let (known, busy) = {
             let state = lock(&self.state);
             (

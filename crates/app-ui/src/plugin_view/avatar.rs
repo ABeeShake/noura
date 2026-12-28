@@ -14,10 +14,12 @@ use egui::{
 
 use super::Kit;
 use crate::theme::{
-    HAIRLINE, SPACE_4, SPACE_8, SPACE_12, SPACE_16, SUBHEADING_SIZE, margin, margin_xy,
+    HAIRLINE, ICON_SMALL, SPACE_4, SPACE_8, SPACE_12, SPACE_16, SUBHEADING_SIZE, SUPPORTING_SIZE,
+    card_radius, margin, margin_xy,
 };
 use crate::{
     common::{NodeBounds, mix},
+    icons,
     theme::{BODY_SIZE, Palette, Weight, font, pill as pill_radius},
 };
 
@@ -137,8 +139,9 @@ pub(super) fn large(ui: &mut Ui, avatar: &PluginAvatar) {
 const PILL_HEIGHT: f32 = SMALL * 2.0 + 12.0;
 
 /// A pill button: its avatar and label in a rounded box, filled while what
-/// it opens shows or you point at it. Hovering or focusing reveals a right
-/// chevron with a short animation. A press sends `pressed`.
+/// it opens shows or you point at it. Outside the side panel, hovering or
+/// focusing reveals a right chevron with a short animation. A press sends
+/// `pressed`.
 pub(super) fn pill(ui: &mut Ui, node: &ViewNode, kit: &mut Kit) {
     let ViewKind::Pill {
         label,
@@ -150,26 +153,34 @@ pub(super) fn pill(ui: &mut Ui, node: &ViewNode, kit: &mut Kit) {
     };
     const CHEVRON_ICON: f32 = 12.0;
     const CHEVRON_ROOM: f32 = SPACE_4 + CHEVRON_ICON;
+    const SIDE_PILL_ICON: f32 = 14.0;
     let palette = Palette::of(ui.ctx());
     let text_font = font(ui.ctx(), BODY_SIZE, Weight::Medium);
+    let side_activity = kit.side && node.id == "orb-panel-activity";
     let lead = if avatar.is_some() {
         SMALL * 2.0 + 8.0
+    } else if side_activity {
+        SIDE_PILL_ICON + 6.0
     } else {
         0.0
     };
     let padding = vec2(if avatar.is_some() { 8.0 } else { 14.0 }, 6.0);
     let id = kit.id(&node.id);
     let anim_id = id.with("chevron");
-    let show_last = ui
-        .ctx()
-        .data(|data| data.get_temp::<bool>(anim_id))
-        .unwrap_or(false);
-    let duration = crate::theme::anim_time(ui.ctx(), 0.16);
-    let chevron_t = if duration == 0.0 {
-        f32::from(show_last)
+    let chevron_t = if kit.side {
+        0.0
     } else {
-        ui.ctx()
-            .animate_bool_with_time(anim_id, show_last, duration)
+        let show_last = ui
+            .ctx()
+            .data(|data| data.get_temp::<bool>(anim_id))
+            .unwrap_or(false);
+        let duration = crate::theme::anim_time(ui.ctx(), 0.16);
+        if duration == 0.0 {
+            f32::from(show_last)
+        } else {
+            ui.ctx()
+                .animate_bool_with_time(anim_id, show_last, duration)
+        }
     };
     let extra = CHEVRON_ROOM * chevron_t;
     let room = (ui.available_width() - padding.x - lead - 14.0 - extra).max(0.0);
@@ -185,11 +196,17 @@ pub(super) fn pill(ui: &mut Ui, node: &ViewNode, kit: &mut Kit) {
     );
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let response = ui.interact(rect, id, Sense::click());
-    let show_now = response.hovered() || response.has_focus();
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(anim_id, show_now));
-    if show_now != show_last {
-        ui.ctx().request_repaint();
+    if !kit.side {
+        let show_last = ui
+            .ctx()
+            .data(|data| data.get_temp::<bool>(anim_id))
+            .unwrap_or(false);
+        let show_now = response.hovered() || response.has_focus();
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(anim_id, show_now));
+        if show_now != show_last {
+            ui.ctx().request_repaint();
+        }
     }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.as_str()));
     let expanded = *open;
@@ -236,6 +253,23 @@ pub(super) fn pill(ui: &mut Ui, node: &ViewNode, kit: &mut Kit) {
                 SMALL,
                 avatar,
                 Some(label),
+            );
+            x += lead;
+        } else if side_activity {
+            let icon_rect = Rect::from_center_size(
+                pos2(x + SIDE_PILL_ICON / 2.0, rect.center().y),
+                vec2(SIDE_PILL_ICON, SIDE_PILL_ICON),
+            );
+            icons::paint(
+                painter,
+                icons::CHART,
+                icon_rect,
+                if *open {
+                    palette.foreground
+                } else {
+                    palette.muted_foreground
+                },
+                false,
             );
             x += lead;
         }
@@ -367,7 +401,11 @@ pub(super) fn page_with_side_panel(
 }
 
 /// Whether `node` belongs inside the side panel's grouped settings card.
+/// `orb-routines` renders its own calm section in the Profile view.
 fn is_side_setting(node: &ViewNode) -> bool {
+    if node.id == "orb-routines" {
+        return false;
+    }
     matches!(
         node.kind,
         ViewKind::GroupedPicker { .. }
@@ -377,6 +415,151 @@ fn is_side_setting(node: &ViewNode) -> bool {
             }
             | ViewKind::Host(app_core::HostKind::OrbCapabilities(_))
     )
+}
+
+/// Circular icon button used in the Orb side panel top bar (Settings gear,
+/// Back arrow, Close `×`).
+fn side_icon_button(ui: &mut Ui, id: egui::Id, icon: icons::Icon, label: &str) -> egui::Response {
+    const BUTTON: f32 = 28.0;
+    let palette = Palette::of(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(vec2(BUTTON, BUTTON), Sense::hover());
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let fill = if response.is_pointer_button_down_on() {
+            mix(palette.control_hover, palette.foreground, 0.10)
+        } else if response.hovered() {
+            palette.control_hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        if fill != Color32::TRANSPARENT {
+            painter.rect_filled(rect, pill_radius(), fill);
+        }
+        if response.has_focus() {
+            crate::common::focus_ring(painter, rect, pill_radius(), &palette);
+        }
+        let icon_rect = Rect::from_center_size(rect.center(), vec2(ICON_SMALL, ICON_SMALL));
+        let ink = if response.hovered() {
+            palette.foreground
+        } else {
+            palette.muted_foreground
+        };
+        icons::paint(painter, icon, icon_rect, ink, false);
+    }
+    response
+}
+
+/// A subtle muted section heading matching the kernel-drawn Routines header.
+fn side_section_heading(ui: &mut Ui, text: &str) {
+    let palette = Palette::of(ui.ctx());
+    let builder = UiBuilder::new()
+        .accessibility_role(Role::Heading)
+        .accessibility_label(text);
+    ui.bounded_scope(builder, |ui| {
+        ui.label(
+            egui::RichText::new(text)
+                .font(font(ui.ctx(), SUPPORTING_SIZE, Weight::Medium))
+                .color(palette.muted_foreground),
+        );
+    });
+}
+
+/// A contextual suggestion row card (clock icon + label) in the Profile panel.
+fn suggested_row(ui: &mut Ui, node: &ViewNode, label: &str, kit: &mut Kit) {
+    let palette = Palette::of(ui.ctx());
+    let id = kit.id(&node.id);
+    let height = 40.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let fill = if response.is_pointer_button_down_on() {
+            mix(palette.control_hover, palette.foreground, 0.08)
+        } else if response.hovered() {
+            palette.control_hover
+        } else {
+            palette.control
+        };
+        painter.rect_filled(rect, card_radius(), fill);
+        painter.rect_stroke(
+            rect,
+            card_radius(),
+            Stroke::new(HAIRLINE, palette.border),
+            egui::StrokeKind::Inside,
+        );
+        if response.has_focus() {
+            crate::common::focus_ring(painter, rect, card_radius(), &palette);
+        }
+        let icon_rect = Rect::from_center_size(
+            pos2(rect.left() + SPACE_12 + ICON_SMALL / 2.0, rect.center().y),
+            vec2(ICON_SMALL, ICON_SMALL),
+        );
+        icons::paint(
+            painter,
+            icons::CLOCK,
+            icon_rect,
+            palette.muted_foreground,
+            false,
+        );
+        let text_left = icon_rect.right() + SPACE_8;
+        let room = (rect.right() - SPACE_12 - text_left).max(0.0);
+        let galley = egui::WidgetText::from(egui::RichText::new(label).font(font(
+            ui.ctx(),
+            BODY_SIZE,
+            Weight::Medium,
+        )))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            room,
+            egui::TextStyle::Body,
+        );
+        let at = Align2::LEFT_CENTER.anchor_size(pos2(text_left, rect.center().y), galley.size());
+        painter.galley(at.min, galley, palette.foreground);
+    }
+    if response.clicked() {
+        kit.events.push(PluginEvent::Pressed(node.id.clone()));
+    }
+}
+
+/// Subtle muted text action (such as "Hide" on the Suggested heading).
+fn muted_text_button(ui: &mut Ui, node: &ViewNode, label: &str, kit: &mut Kit) {
+    let palette = Palette::of(ui.ctx());
+    let id = kit.id(&node.id);
+    let galley = egui::WidgetText::from(egui::RichText::new(label).font(font(
+        ui.ctx(),
+        SUPPORTING_SIZE,
+        Weight::Medium,
+    )))
+    .into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let size = galley.size() + vec2(SPACE_8, SPACE_4);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if response.has_focus() {
+            crate::common::focus_ring(painter, rect, pill_radius(), &palette);
+        }
+        let ink = if response.hovered() || response.is_pointer_button_down_on() {
+            palette.foreground
+        } else {
+            palette.muted_foreground
+        };
+        let at = Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+        painter.galley(at.min, galley, ink);
+    }
+    if response.clicked() {
+        kit.events.push(PluginEvent::Pressed(node.id.clone()));
+    }
 }
 
 /// A full-width hairline divider separating rows inside a side panel card.
@@ -407,11 +590,73 @@ fn body_card(ui: &mut Ui, body: &ViewNode, kit: &mut Kit) {
         });
 }
 
-/// Lay out a side panel's nodes as a centered header, a single card for
-/// contiguous settings, and elevated cards under section headings.
+/// Lay out a side panel's nodes as a top bar (Settings/Back + Close), a
+/// centered header (Avatar + editable name + Activity pill), calm Profile
+/// sections (About, Routines, Suggested), Activity runs, or a Settings card.
 fn side_panel_children(ui: &mut Ui, nodes: &[ViewNode], kit: &mut Kit) {
+    let lang = crate::common::lang(ui.ctx());
     let mut index = 0;
     while index < nodes.len() {
+        // Top bar: Settings gear (or Back arrow + Settings title) on the left,
+        // Close `×` on the right.
+        if let (
+            ViewKind::Button {
+                label: left_label, ..
+            },
+            Some(ViewNode {
+                id: close_id,
+                kind:
+                    ViewKind::Button {
+                        label: close_label, ..
+                    },
+                ..
+            }),
+        ) = (&nodes[index].kind, nodes.get(index + 1))
+            && matches!(
+                nodes[index].id.as_str(),
+                "orb-panel-settings" | "orb-panel-back"
+            )
+            && close_id == "orb-panel-close"
+        {
+            let left_node = &nodes[index];
+            let close_node = &nodes[index + 1];
+            let is_back = left_node.id == "orb-panel-back";
+            ui.horizontal(|ui| {
+                ui.set_width(ui.available_width());
+                if is_back {
+                    let back_label = lang.pick("Back", "Retour", "Volver");
+                    if side_icon_button(ui, kit.id(&left_node.id), icons::BACK, back_label)
+                        .clicked()
+                    {
+                        kit.events.push(PluginEvent::Pressed(left_node.id.clone()));
+                    }
+                    ui.add_space(SPACE_4);
+                    let builder = UiBuilder::new()
+                        .accessibility_role(Role::Heading)
+                        .accessibility_label(left_label);
+                    ui.bounded_scope(builder, |ui| {
+                        ui.label(
+                            egui::RichText::new(left_label)
+                                .font(font(ui.ctx(), SUBHEADING_SIZE, Weight::Semibold))
+                                .color(Palette::of(ui.ctx()).foreground),
+                        );
+                    });
+                } else if side_icon_button(ui, kit.id(&left_node.id), icons::SETTINGS, left_label)
+                    .clicked()
+                {
+                    kit.events.push(PluginEvent::Pressed(left_node.id.clone()));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if side_icon_button(ui, kit.id(&close_node.id), icons::CLOSE, close_label)
+                        .clicked()
+                    {
+                        kit.events.push(PluginEvent::Pressed(close_node.id.clone()));
+                    }
+                });
+            });
+            index += 2;
+            continue;
+        }
         if let ViewKind::Avatar(avatar) = &nodes[index].kind {
             let mut consumed = 1;
             ui.vertical(|ui| {
@@ -449,8 +694,110 @@ fn side_panel_children(ui: &mut Ui, nodes: &[ViewNode], kit: &mut Kit) {
                         _ => {}
                     }
                 }
+                if let Some(after) = nodes.get(index + consumed)
+                    && matches!(after.kind, ViewKind::Pill { .. })
+                {
+                    ui.add_space(SPACE_4);
+                    ui.vertical_centered(|ui| pill(ui, after, kit));
+                    consumed += 1;
+                }
             });
             index += consumed;
+            continue;
+        }
+        // Kernel-drawn Routines section in Profile view (hidden when empty).
+        if nodes[index].id == "orb-routines"
+            && let ViewKind::Host(app_core::HostKind::OrbCapabilities(orb)) = &nodes[index].kind
+        {
+            crate::orb_capabilities::routines(ui, kit.app, orb);
+            index += 1;
+            continue;
+        }
+        // Profile About section: muted heading + scrollable editable description card.
+        if nodes[index].id == "orb-about"
+            && let ViewKind::Heading { text, .. } = &nodes[index].kind
+        {
+            let mut consumed = 1;
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = SPACE_8;
+                side_section_heading(ui, text);
+                if let Some(next) = nodes.get(index + 1) {
+                    match &next.kind {
+                        ViewKind::Editable {
+                            style: app_core::EditableStyle::Body,
+                            ..
+                        } => {
+                            body_card(ui, next, kit);
+                            consumed = 2;
+                        }
+                        ViewKind::Text(_) if next.id == "instructions-problem" => {
+                            super::node(ui, next, kit);
+                            consumed = 2;
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            index += consumed;
+            continue;
+        }
+        // Profile Suggested section: muted heading + right-aligned Hide + card rows.
+        if nodes[index].id == "orb-suggested-heading"
+            && let ViewKind::Heading { text, .. } = &nodes[index].kind
+        {
+            let mut end = index + 1;
+            while end < nodes.len()
+                && matches!(nodes[end].kind, ViewKind::Button { .. })
+                && nodes[end].id.starts_with("orb-suggest-")
+            {
+                end += 1;
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = SPACE_8;
+                ui.horizontal(|ui| {
+                    ui.set_width(ui.available_width());
+                    side_section_heading(ui, text);
+                    if let Some(hide) = nodes[index].children.first()
+                        && let ViewKind::Button { label, .. } = &hide.kind
+                    {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            muted_text_button(ui, hide, label, kit);
+                        });
+                    }
+                });
+                for item in &nodes[index + 1..end] {
+                    if let ViewKind::Button { label, .. } = &item.kind {
+                        suggested_row(ui, item, label, kit);
+                    }
+                }
+            });
+            index = end;
+            continue;
+        }
+        // Activity runs list inside a card.
+        if nodes[index].id == "orb-runs" && matches!(nodes[index].kind, ViewKind::List { .. }) {
+            crate::common::section_card(ui.ctx())
+                .inner_margin(margin(SPACE_12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = SPACE_8;
+                    super::node(ui, &nodes[index], kit);
+                });
+            index += 1;
+            continue;
+        }
+        if nodes[index].id == "activity-empty"
+            && let ViewKind::Text(text) = &nodes[index].kind
+        {
+            ui.add_space(SPACE_8);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    egui::RichText::new(text)
+                        .font(font(ui.ctx(), BODY_SIZE, Weight::Regular))
+                        .color(Palette::of(ui.ctx()).muted_foreground),
+                );
+            });
+            index += 1;
             continue;
         }
         if is_side_setting(&nodes[index]) {
@@ -470,11 +817,6 @@ fn side_panel_children(ui: &mut Ui, nodes: &[ViewNode], kit: &mut Kit) {
                         super::node(ui, child, kit);
                     }
                 });
-            for child in &nodes[index..end] {
-                if let ViewKind::Host(app_core::HostKind::OrbCapabilities(orb)) = &child.kind {
-                    crate::orb_capabilities::routines(ui, kit.app, orb);
-                }
-            }
             index = end;
             continue;
         }

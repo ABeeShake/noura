@@ -2197,20 +2197,41 @@ impl Ai {
         orb && !answered && orb::is_quiet(&text) && !self.installed_a_plugin(id)
     }
 
-    /// Mark the run's chat or Orb as finished unread unless it is open now.
+    /// Mark the run's chat or Orb as finished unread unless it is open now,
+    /// recording the first visible assistant message ID of this run so the
+    /// conversation can place the `——— Unread ———` divider above it.
     fn note_finished_unread(&self, id: &str) {
-        let target = {
+        let info = {
             let state = lock(&self.state);
-            state.runs.get(id).map(|run| match &run.orb {
-                Some(orb) if orb.orb_id != orb::DEFAULT_ORB_ID => {
-                    (crate::rail::ORBS_PAGE, orb.orb_id.clone())
-                }
-                _ => (crate::rail::CHAT_PAGE, run.chat.clone()),
+            state.runs.get(id).map(|run| {
+                let (page, target_id) = match &run.orb {
+                    Some(orb) if orb.orb_id != orb::DEFAULT_ORB_ID => {
+                        (crate::rail::ORBS_PAGE, orb.orb_id.clone())
+                    }
+                    _ => (crate::rail::CHAT_PAGE, run.chat.clone()),
+                };
+                (page, target_id, run.chat.clone(), run.message.clone())
             })
         };
-        if let Some((page, target_id)) = target {
-            self.mark_finished_unread(page, &target_id);
-        }
+        let Some((page, target_id, chat_id, last_message)) = info else {
+            return;
+        };
+        let first_unread = self
+            .engine()
+            .ok()
+            .and_then(|engine| engine.read_chat(&chat_id).ok())
+            .and_then(|read| {
+                read.messages
+                    .iter()
+                    .find(|message| {
+                        message.run_id == id
+                            && message.kind == ChatMessageKind::Assistant
+                            && !message.content.trim().is_empty()
+                    })
+                    .map(|message| message.id.clone())
+            })
+            .or(last_message);
+        self.mark_finished_unread(page, &target_id, first_unread);
     }
 
     /// Write how the run `id` ended to its record, once it ended.

@@ -2144,17 +2144,18 @@ impl Ai {
     }
 
     /// Note where a window you work in shows Waiting for you, clearing any
-    /// unread finished badge for conversations visible right now.
+    /// unread finished badge for conversations visible right now, promoting
+    /// their unread divider to viewing state, and clearing dividers once you
+    /// navigate away.
     pub(crate) fn set_waiting_on_screen(&self, shown: Vec<waiting::WaitingScope>) {
-        let mut changed = false;
-        {
-            let mut unread = lock(&self.unread_finished);
-            for scope in &shown {
-                if let waiting::WaitingScope::In(id) = scope {
-                    changed |= unread.clear(id);
-                }
-            }
-        }
+        let visible: Vec<&str> = shown
+            .iter()
+            .filter_map(|scope| match scope {
+                waiting::WaitingScope::In(id) => Some(id.as_str()),
+                waiting::WaitingScope::All => None,
+            })
+            .collect();
+        let changed = lock(&self.unread_finished).sync_visible(&visible);
         *lock(&self.waiting_on_screen) = shown;
         if changed {
             self.changed();
@@ -2171,16 +2172,34 @@ impl Ai {
         lock(&self.unread_finished).any_on(page_id)
     }
 
+    /// The first unread message ID in conversation `id` to place the
+    /// `——— Unread ———` divider above, if any.
+    pub(crate) fn unread_divider(&self, id: &str) -> Option<String> {
+        lock(&self.unread_finished).divider(id)
+    }
+
+    /// Clear any unread badge and thread divider for `id` (e.g. on user reply).
+    pub(crate) fn clear_unread_divider(&self, id: &str) {
+        if lock(&self.unread_finished).clear_all(id) {
+            self.changed();
+        }
+    }
+
     /// Mark `id` on `page_id` as having finished a turn unread unless it is
     /// currently visible in a focused window.
-    pub(crate) fn mark_finished_unread(&self, page_id: &str, id: &str) {
+    pub(crate) fn mark_finished_unread(
+        &self,
+        page_id: &str,
+        id: &str,
+        first_unread: Option<String>,
+    ) {
         let shown = lock(&self.waiting_on_screen)
             .iter()
             .any(|scope| matches!(scope, waiting::WaitingScope::In(open) if open == id));
         if shown {
             return;
         }
-        if lock(&self.unread_finished).mark(page_id, id.to_owned()) {
+        if lock(&self.unread_finished).mark(page_id, id.to_owned(), first_unread) {
             self.changed();
         }
     }
@@ -2188,7 +2207,7 @@ impl Ai {
     /// Clear any unread finished mark for `id`.
     #[cfg(feature = "test-hooks")]
     pub(crate) fn clear_finished_unread(&self, id: &str) {
-        if lock(&self.unread_finished).clear(id) {
+        if lock(&self.unread_finished).clear_all(id) {
             self.changed();
         }
     }
@@ -2700,6 +2719,7 @@ impl Ai {
         if request.message.trim().is_empty() {
             return Err(ServiceError::Failed("The message is empty.".to_owned()));
         }
+        self.clear_unread_divider(&request.chat);
         // Noura picks a run's tools itself: the tools a request names
         // only need to be well formed.
         check_tools(&request.tools)?;

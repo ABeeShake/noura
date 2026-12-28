@@ -405,11 +405,26 @@ impl App {
         self.session.ai.is_unread_finished(page_id, id)
     }
 
+    /// The first unread message ID for conversation `to` where the
+    /// `——— Unread ———` divider should render, if any (in-memory, zero disk I/O).
+    pub fn unread_divider(&self, to: &str) -> Option<String> {
+        self.session.ai.unread_divider(to)
+    }
+
     /// Mark `id` on `page_id` as finished unread (unless currently viewed),
     /// for tests.
     #[cfg(feature = "test-hooks")]
     pub fn mark_finished_unread(&mut self, page_id: &str, id: &str) {
-        self.session.ai.mark_finished_unread(page_id, id);
+        self.session.ai.mark_finished_unread(page_id, id, None);
+    }
+
+    /// Mark `id` on `page_id` as finished unread starting at `message_id`,
+    /// for tests verifying the `——— Unread ———` divider.
+    #[cfg(feature = "test-hooks")]
+    pub fn mark_finished_unread_from(&mut self, page_id: &str, id: &str, message_id: &str) {
+        self.session
+            .ai
+            .mark_finished_unread(page_id, id, Some(message_id.to_owned()));
     }
 
     /// Answered preset-choice questions in the conversation `to` (a plain

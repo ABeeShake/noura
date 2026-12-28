@@ -1401,7 +1401,11 @@ fn node(ui: &mut Ui, node: &ViewNode, kit: &mut Kit) {
             crate::waiting::list(ui, kit.app, &scope);
         }
         ViewKind::Host(app_core::HostKind::OrbCapabilities(orb)) => {
-            crate::orb_capabilities::controls(ui, kit.app, orb);
+            if node.id == "orb-routines" {
+                crate::orb_capabilities::routines(ui, kit.app, orb);
+            } else {
+                crate::orb_capabilities::controls(ui, kit.app, orb);
+            }
         }
         ViewKind::Host(app_core::HostKind::BrowserPane(run)) => {
             crate::browser_pane::part(ui, kit.app, run);

@@ -515,6 +515,7 @@ impl Ai {
     pub(crate) fn orbs(&self) -> Result<Vec<AiOrb>, ServiceError> {
         let engine = self.orb_engine()?;
         self.adopt_orbs(&engine);
+        self.upgrade_synced_grants(&engine);
         let held = self.orbs_held();
         let threads = self.threads(&engine)?;
         let plain_working = lock(&self.state)
@@ -594,17 +595,32 @@ impl Ai {
         let review = engine
             .as_ref()
             .and_then(|engine| self.grants.check(engine, orb, self.system.now()).err());
+        let has_active_trigger =
+            !orb.triggers.is_empty() || orb.routines.iter().any(|routine| routine.enabled);
         let state = if self.orb_busy(&orb.id) {
             AiOrbState::Working
         } else if orb.paused {
             AiOrbState::Paused
         } else if review.is_some() {
             AiOrbState::Review
-        } else if held && !orb.triggers.is_empty() {
+        } else if held && has_active_trigger {
             AiOrbState::Held
         } else {
             AiOrbState::Idle
         };
+        let mut triggers: Vec<String> = orb
+            .triggers
+            .iter()
+            .map(orb::Trigger::canonical)
+            .chain(
+                orb.routines
+                    .iter()
+                    .filter(|routine| routine.enabled)
+                    .map(|routine| routine.trigger.canonical()),
+            )
+            .collect();
+        triggers.sort();
+        triggers.dedup();
         AiOrb {
             id: orb.id.clone(),
             title: orb.title.clone(),
@@ -617,7 +633,7 @@ impl Ai {
             state,
             thread,
             tools: orb.tools.iter().map(ToString::to_string).collect(),
-            triggers: orb.triggers.iter().map(orb::Trigger::canonical).collect(),
+            triggers,
             problem: review
                 .filter(|_| state == AiOrbState::Review)
                 .zip(engine.as_ref())
@@ -763,6 +779,27 @@ impl Ai {
             }
         }
         self.grants.adopted(engine);
+    }
+
+    /// Upgrade any valid local-workspace or local-account grant signed by this
+    /// device to the active sync workspace ID and synced account so other
+    /// devices of the account verify it without pausing.
+    pub(super) fn upgrade_synced_grants(&self, engine: &WorkspaceEngine) {
+        if !self.grants.is_synced(engine) {
+            return;
+        }
+        let Ok(listed) = list(engine) else {
+            return;
+        };
+        let now = self.system.now();
+        for listed in listed {
+            let Listed::Orb(orb, _) = listed else {
+                continue;
+            };
+            if let Err(error) = self.grants.upgrade_synced_grant(engine, &orb, now) {
+                tracing::warn!(%error, "a local Orb grant wasn't upgraded for sync");
+            }
+        }
     }
 
     /// Open the sheet that shows what the Orb `id` may do, for an Orb that
@@ -1445,6 +1482,7 @@ impl Ai {
         if message.trim().is_empty() {
             return Err(ServiceError::Failed("The message is empty.".to_owned()));
         }
+        self.clear_unread_divider(id);
         let engine = self.orb_engine()?;
         let orb = read(&engine, id)?;
         self.note_activity();
@@ -1481,6 +1519,16 @@ impl Ai {
                 title: Some(super::chat_title(message)),
             },
         )
+    }
+
+    /// Start a conversational routine-creation turn in the Orb `id`'s thread.
+    pub(crate) fn start_create_routine(self: &Arc<Self>, id: &str) -> Result<AiRun, ServiceError> {
+        let prompt = self.lang().pick(
+            "Help me create a routine.",
+            "Aide-moi à créer une routine.",
+            "Ayúdame a crear una rutina.",
+        );
+        self.send_to_orb(ORBS_PLUGIN, id, prompt)
     }
 
     /// Run the Orb `id` now, with the checklist in its `Heartbeat.md`.

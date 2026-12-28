@@ -12,9 +12,9 @@ use app_core::{Field, InputValue, MessageAuthor, PluginEvent, Submission, ViewKi
 use std::{borrow::Cow, sync::Arc};
 
 use egui::{
-    Align, Color32, Frame, Galley, Id, Key, KeyboardShortcut, Label, Layout, Modifiers, Pos2, Rect,
-    RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, WidgetInfo, accesskit::Role,
-    pos2, scroll_area, text::LayoutJob, vec2,
+    Align, Align2, Color32, Frame, Galley, Id, Key, KeyboardShortcut, Label, Layout, Modifiers,
+    Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, WidgetInfo,
+    accesskit::Role, pos2, scroll_area, text::LayoutJob, vec2,
 };
 
 mod footer;
@@ -138,21 +138,22 @@ pub(super) fn conversation(ui: &mut Ui, node: &ViewNode, label: &str, kit: &mut 
         .accessibility_label(label);
     let mut log = ui.new_child(builder);
     log.set_node_bounds(rect);
-    let (waiting_scope, inline_waiting, answered) = match kit.place {
+    let (waiting_scope, inline_waiting, answered, unread_divider) = match kit.place {
         super::Place::Page(page @ (app_core::CHAT_PAGE | app_core::ORBS_PAGE))
             if node.id == "conversation" =>
         {
             let scope = kit.app.waiting_scope(page);
-            let (items, answered) = match &scope {
+            let (items, answered, unread_divider) = match &scope {
                 app_core::WaitingScope::In(to) => (
                     crate::waiting::inline_items(kit.app, &scope),
                     kit.app.answered_choices(to),
+                    kit.app.unread_divider(to),
                 ),
-                app_core::WaitingScope::All => (Vec::new(), Vec::new()),
+                app_core::WaitingScope::All => (Vec::new(), Vec::new(), None),
             };
-            (Some(scope), items, answered)
+            (Some(scope), items, answered, unread_divider)
         }
-        _ => (None, Vec::new(), Vec::new()),
+        _ => (None, Vec::new(), Vec::new(), None),
     };
     if let Some(scope) = &waiting_scope {
         crate::waiting::note_drawn(ui, scope);
@@ -244,7 +245,7 @@ pub(super) fn conversation(ui: &mut Ui, node: &ViewNode, label: &str, kit: &mut 
                 &mut log,
                 node,
                 body,
-                (&inline_waiting, &answered),
+                (&inline_waiting, &answered, unread_divider.as_deref()),
                 (messages, left, column),
                 &mut held,
                 kit,
@@ -273,7 +274,11 @@ fn messages_area(
     ui: &mut Ui,
     node: &ViewNode,
     body: &[ViewNode],
-    (inline_waiting, answered): (&[app_core::WaitingItem], &[app_core::AnsweredChoice]),
+    (inline_waiting, answered, unread_divider): (
+        &[app_core::WaitingItem],
+        &[app_core::AnsweredChoice],
+        Option<&str>,
+    ),
     (area, left, column): (Rect, f32, f32),
     held: &mut Held,
     kit: &mut Kit,
@@ -336,7 +341,15 @@ fn messages_area(
             |ui| {
                 ui.set_width(column);
                 ui.spacing_mut().item_spacing.y = ROWS;
-                draw_rows(ui, body, answered, &mut rows, &mut held.leaving, kit);
+                draw_rows(
+                    ui,
+                    body,
+                    answered,
+                    unread_divider,
+                    &mut rows,
+                    &mut held.leaving,
+                    kit,
+                );
                 if !inline_waiting.is_empty() {
                     crate::waiting::inline_list(ui, kit.app, inline_waiting);
                 }
@@ -523,7 +536,7 @@ fn blocks(ui: &mut Ui, nodes: &[ViewNode], id: Id, kit: &mut Kit) {
     let motion = kit.motion;
     let space = ui.spacing().item_spacing.y;
     rows.begin(ui, space, groups(nodes).map(|group| group[0].id.as_str()));
-    draw_rows(ui, nodes, &[], &mut rows, &mut None, kit);
+    draw_rows(ui, nodes, &[], None, &mut rows, &mut None, kit);
     kit.motion = Motion {
         moves: kit.motion.moves,
         ..motion
@@ -579,12 +592,45 @@ impl Skips {
     }
 }
 
+/// Subtle `——— Unread ———` divider rendered before the first message that
+/// arrived while this conversation was not open.
+fn unread_divider_row(ui: &mut Ui) {
+    let lang = crate::common::lang(ui.ctx());
+    let palette = Palette::of(ui.ctx());
+    let label = lang.pick("Unread", "Non lus", "No leídos");
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, label));
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap(
+        label.to_owned(),
+        font(ui.ctx(), SUPPORTING_SIZE, Weight::Medium),
+        palette.muted_foreground,
+    );
+    let text_rect = Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+    let y = rect.center().y;
+    let stroke = Stroke::new(HAIRLINE, palette.border);
+    let left_end = (text_rect.left() - SPACE_12).max(rect.left());
+    let right_start = (text_rect.right() + SPACE_12).min(rect.right());
+    if left_end > rect.left() {
+        painter.hline(rect.left()..=left_end, y, stroke);
+    }
+    if right_start < rect.right() {
+        painter.hline(right_start..=rect.right(), y, stroke);
+    }
+    painter.galley(text_rect.min, galley, palette.muted_foreground);
+}
+
 /// `nodes` top to bottom, with more room around your messages and each run
 /// of buttons on one row.
 fn draw_rows(
     ui: &mut Ui,
     nodes: &[ViewNode],
     answered: &[app_core::AnsweredChoice],
+    unread_divider: Option<&str>,
     rows: &mut Rows,
     leaving: &mut Option<Leaving>,
     kit: &mut Kit,
@@ -607,8 +653,13 @@ fn draw_rows(
         .map(|node| node.id.as_str());
     let skips = skips(ui);
     let mut last: Option<&ViewNode> = None;
+    let mut drew_unread = false;
     for group in groups(nodes) {
         let node = &group[0];
+        if !drew_unread && unread_divider.is_some_and(|id| group.iter().any(|item| item.id == id)) {
+            unread_divider_row(ui);
+            drew_unread = true;
+        }
         if group.len() == 1
             && matches!(
                 node.kind,

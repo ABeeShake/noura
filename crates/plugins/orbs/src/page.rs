@@ -13,7 +13,7 @@ use plugin_sdk::{
     navigation::{self, SettingsSection},
 };
 
-use crate::{State, failures, look, panel, reason, sources, steps};
+use crate::{PanelView, State, failures, look, panel, reason, sources, steps};
 
 /// The ID of this device as a place.
 const THIS_DEVICE: &str = "this-device";
@@ -677,6 +677,9 @@ pub(crate) fn handle(state: &mut State, event: Event) {
         Event::Pressed(node) if node == NEW_ORB_EMPTY => crate::sidebar::start_new_orb(state),
         Event::Pressed(node) if node == PILL => {
             state.panel = !state.panel;
+            if state.panel {
+                state.panel_view = PanelView::Profile;
+            }
             state.panel_notice = None;
         }
         Event::Pressed(node) if node == CHATGPT => {
