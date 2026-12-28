@@ -40,7 +40,6 @@ const PAGE: &str = "orbs";
 pub(crate) enum PanelView {
     Profile,
     Activity,
-    Settings,
 }
 
 /// What the Orbs page remembers between calls.

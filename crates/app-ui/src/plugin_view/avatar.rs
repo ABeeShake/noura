@@ -1,15 +1,15 @@
-//! Avatars, pills and side panels. An avatar is an orb: a circle in a
-//! palette color, lighter toward its top left, with a letter or an emoji
-//! in it. It shows small before a list item's label and in a pill, and
-//! large at the top of a profile. A pill is a rounded button with an
-//! avatar and a label that opens and closes something, as the name at the
-//! top of a conversation opens its side panel. A side panel runs down the
-//! page's right edge, beside the rest of the page.
+//! Avatars, pills and side panels. An avatar is the Specular Orb icon
+//! tinted in its palette color. It shows small before a list item's label
+//! and in a pill, and large at the top of a side panel. A pill is a
+//! rounded button with an avatar and a label that opens and closes
+//! something, as the name at the top of a conversation opens its side
+//! panel. A side panel runs down the page's right edge, beside the rest
+//! of the page.
 
 use app_core::{PluginAvatar, PluginEvent, ViewKind, ViewNode};
 use egui::{
-    Align2, Color32, Frame, Mesh, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, WidgetInfo,
-    accesskit::Role, epaint::Vertex, pos2, vec2,
+    Align2, Color32, Frame, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, WidgetInfo, accesskit::Role,
+    pos2, vec2,
 };
 
 use super::Kit;
@@ -32,97 +32,31 @@ const LARGE: f32 = 28.0;
 /// The room around a side panel's contents.
 const SIDE_MARGIN: f32 = SPACE_16;
 
-/// What `avatar` shows in its circle: its emoji or letters when the fonts
-/// can draw them, or else the first letter of `name`, the Orb's or the
-/// person's, or nothing. A glyph no font has never draws as a box.
-pub(crate) fn avatar_text(
-    ctx: &egui::Context,
-    avatar: &PluginAvatar,
-    name: Option<&str>,
-) -> Option<String> {
-    let family = font(ctx, BODY_SIZE, Weight::Medium);
-    let drawable =
-        |text: &str| !text.is_empty() && ctx.fonts_mut(|fonts| fonts.has_glyphs(&family, text));
-    if let Some(text) = avatar.text.as_deref() {
-        // The emoji font is monochrome: a presentation selector or a
-        // joiner has no glyph of its own.
-        let text: String = text
-            .chars()
-            .filter(|letter| !matches!(letter, '\u{FE0E}' | '\u{FE0F}' | '\u{200D}'))
-            .collect();
-        let text = text.trim();
-        if drawable(text) {
-            return Some(text.to_owned());
-        }
-    }
-    let letter: String = name?
-        .chars()
-        .find(|letter| letter.is_alphanumeric())?
-        .to_uppercase()
-        .collect();
-    drawable(&letter).then_some(letter)
-}
+/// Scale factor so `icons::AI` (`r=9` in a `24×24` viewBox) draws its
+/// visible circle at the full `radius * 2.0` diameter.
+const ORB_ICON_SCALE: f32 = 12.0 / 9.0;
 
-/// Paint `avatar` centered at `center` with `radius`. When no custom text
-/// or emoji is set, paint the colored Specular Orb icon; otherwise draw
-/// the colored sphere with the custom text or emoji (falling back to
-/// `name`'s first letter when the fonts can't draw that text).
-pub(crate) fn paint(ui: &Ui, center: Pos2, radius: f32, avatar: &PluginAvatar, name: Option<&str>) {
+/// Paint `avatar` centered at `center` with visible circle radius `radius`,
+/// always using the colored Specular Orb icon.
+pub(crate) fn paint(
+    ui: &Ui,
+    center: Pos2,
+    radius: f32,
+    avatar: &PluginAvatar,
+    _name: Option<&str>,
+) {
     let palette = Palette::of(ui.ctx());
     let base = avatar.color.map_or(palette.muted_foreground, |color| {
         crate::theme::plugin_color(ui.ctx(), color)
     });
-    let painter = ui.painter();
-    if avatar.text.is_none() {
-        crate::icons::paint(
-            painter,
-            crate::icons::AI,
-            Rect::from_center_size(center, vec2(radius * 2.0, radius * 2.0)),
-            base,
-            true,
-        );
-        return;
-    }
-    // A fan of triangles from a light spot up and to the left of the
-    // center, so the circle reads as a sphere.
-    let light = mix(base, Color32::WHITE, 0.45);
-    let spot = center + vec2(-radius * 0.35, -radius * 0.4);
-    let mut mesh = Mesh::default();
-    mesh.vertices.push(Vertex {
-        pos: spot,
-        uv: Pos2::ZERO,
-        color: light,
-    });
-    let steps = 48;
-    for step in 0..=steps {
-        let angle = step as f32 / steps as f32 * std::f32::consts::TAU;
-        mesh.vertices.push(Vertex {
-            pos: center + radius * vec2(angle.cos(), angle.sin()),
-            uv: Pos2::ZERO,
-            color: base,
-        });
-    }
-    for step in 0..steps {
-        mesh.add_triangle(0, step + 1, step + 2);
-    }
-    painter.add(mesh);
-    let Some(text) = avatar_text(ui.ctx(), avatar, name) else {
-        return;
-    };
-    let text = text.as_str();
-    // Dark text on the light colors, white on the others.
-    let ink = if matches!(
-        avatar.color,
-        Some(app_core::PluginColor::Yellow | app_core::PluginColor::Orange)
-    ) {
-        Color32::from_black_alpha(200)
-    } else {
-        Color32::WHITE
-    };
-    let size = radius * if text.chars().count() > 2 { 0.7 } else { 1.0 };
-    let galley = painter.layout_no_wrap(text.to_owned(), font(ui.ctx(), size, Weight::Medium), ink);
-    let at = Align2::CENTER_CENTER.anchor_size(center, galley.size());
-    painter.galley(at.min, galley, ink);
+    let side = radius * 2.0 * ORB_ICON_SCALE;
+    crate::icons::paint(
+        ui.painter(),
+        crate::icons::AI,
+        Rect::from_center_size(center, vec2(side, side)),
+        base,
+        true,
+    );
 }
 
 /// A large avatar in the middle of the line, as at the top of a profile.
@@ -590,62 +524,21 @@ fn body_card(ui: &mut Ui, body: &ViewNode, kit: &mut Kit) {
         });
 }
 
-/// Lay out a side panel's nodes as a top bar (Settings/Back + Close), a
+/// Lay out a side panel's nodes with a right-aligned Close button, a
 /// centered header (Avatar + editable name + Activity pill), calm Profile
-/// sections (About, Routines, Suggested), Activity runs, or a Settings card.
+/// sections (About, Routines, Suggested, and settings card), or Activity runs.
 fn side_panel_children(ui: &mut Ui, nodes: &[ViewNode], kit: &mut Kit) {
-    let lang = crate::common::lang(ui.ctx());
     let mut index = 0;
     while index < nodes.len() {
-        // Top bar: Settings gear (or Back arrow + Settings title) on the left,
-        // Close `×` on the right.
-        if let (
-            ViewKind::Button {
-                label: left_label, ..
-            },
-            Some(ViewNode {
-                id: close_id,
-                kind:
-                    ViewKind::Button {
-                        label: close_label, ..
-                    },
-                ..
-            }),
-        ) = (&nodes[index].kind, nodes.get(index + 1))
-            && matches!(
-                nodes[index].id.as_str(),
-                "orb-panel-settings" | "orb-panel-back"
-            )
-            && close_id == "orb-panel-close"
+        // Top bar: right-aligned Close `×` button.
+        if nodes[index].id == "orb-panel-close"
+            && let ViewKind::Button {
+                label: close_label, ..
+            } = &nodes[index].kind
         {
-            let left_node = &nodes[index];
-            let close_node = &nodes[index + 1];
-            let is_back = left_node.id == "orb-panel-back";
+            let close_node = &nodes[index];
             ui.horizontal(|ui| {
                 ui.set_width(ui.available_width());
-                if is_back {
-                    let back_label = lang.pick("Back", "Retour", "Volver");
-                    if side_icon_button(ui, kit.id(&left_node.id), icons::BACK, back_label)
-                        .clicked()
-                    {
-                        kit.events.push(PluginEvent::Pressed(left_node.id.clone()));
-                    }
-                    ui.add_space(SPACE_4);
-                    let builder = UiBuilder::new()
-                        .accessibility_role(Role::Heading)
-                        .accessibility_label(left_label);
-                    ui.bounded_scope(builder, |ui| {
-                        ui.label(
-                            egui::RichText::new(left_label)
-                                .font(font(ui.ctx(), SUBHEADING_SIZE, Weight::Semibold))
-                                .color(Palette::of(ui.ctx()).foreground),
-                        );
-                    });
-                } else if side_icon_button(ui, kit.id(&left_node.id), icons::SETTINGS, left_label)
-                    .clicked()
-                {
-                    kit.events.push(PluginEvent::Pressed(left_node.id.clone()));
-                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if side_icon_button(ui, kit.id(&close_node.id), icons::CLOSE, close_label)
                         .clicked()
@@ -654,7 +547,7 @@ fn side_panel_children(ui: &mut Ui, nodes: &[ViewNode], kit: &mut Kit) {
                     }
                 });
             });
-            index += 2;
+            index += 1;
             continue;
         }
         if let ViewKind::Avatar(avatar) = &nodes[index].kind {
@@ -874,81 +767,44 @@ mod tests {
     use app_core::{PluginAvatar, PluginColor};
     use egui::{Shape, pos2};
 
-    use super::{avatar_text, paint};
+    use super::{ORB_ICON_SCALE, SMALL, paint};
 
-    fn avatar(text: &str) -> PluginAvatar {
-        PluginAvatar {
-            text: Some(text.to_owned()),
-            color: Some(PluginColor::Orange),
+    /// Every avatar paints the Specular Orb icon scaled so its visible
+    /// circle matches `radius * 2.0`, ignoring any legacy `text` value.
+    #[test]
+    fn paint_always_draws_scaled_specular_orb_without_text() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        for text in [None, Some("🌱".to_owned()), Some("📒".to_owned())] {
+            let orb = PluginAvatar {
+                text,
+                color: Some(PluginColor::Green),
+            };
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                paint(ui, pos2(20.0, 20.0), SMALL, &orb, Some("Garden"));
+            });
+            assert!(
+                !output
+                    .shapes
+                    .iter()
+                    .any(|clipped| matches!(clipped.shape, Shape::Text(_))),
+                "Orb avatar should never paint text or emoji"
+            );
+            let bounds = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .next()
+                .expect("Specular Orb icon should paint a mesh");
+            let expected = SMALL * 2.0 * ORB_ICON_SCALE;
+            assert!(
+                (bounds.width() - expected).abs() < 0.5 && (bounds.height() - expected).abs() < 0.5,
+                "expected scaled icon rect {expected}x{expected}, got {bounds:?}"
+            );
+            output.textures_delta.clear();
         }
-    }
-
-    /// An emoji the fonts hold draws as itself; one they lack, or a
-    /// codepoint no font has, draws as the name's first letter, never as
-    /// a box.
-    #[test]
-    fn an_avatar_draws_its_emoji_or_else_the_name_s_letter() {
-        let ctx = egui::Context::default();
-        crate::theme::install(&ctx);
-        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
-        output.textures_delta.clear();
-        let text = |shown: &str, name: Option<&str>| avatar_text(&ctx, &avatar(shown), name);
-        assert_eq!(text("📒", Some("Bookkeeping")).as_deref(), Some("📒"));
-        assert_eq!(text("✉️", Some("Mail")).as_deref(), Some("✉"));
-        assert_eq!(text("AB", Some("Mail")).as_deref(), Some("AB"));
-        assert_eq!(
-            text("\u{10FFFD}", Some("bookkeeping")).as_deref(),
-            Some("B")
-        );
-        assert_eq!(text("\u{10FFFD}", None), None);
-        assert_eq!(
-            avatar_text(
-                &ctx,
-                &PluginAvatar {
-                    text: None,
-                    color: None
-                },
-                Some("Research")
-            )
-            .as_deref(),
-            Some("R")
-        );
-    }
-
-    /// Without custom text, painting an avatar draws the colored Specular Orb
-    /// icon (textured mesh, no text shape); with custom text, it draws the
-    /// sphere mesh and text shape.
-    #[test]
-    fn paint_draws_specular_orb_when_text_is_none_and_sphere_when_set() {
-        let ctx = egui::Context::default();
-        crate::theme::install(&ctx);
-        let orb = PluginAvatar {
-            text: None,
-            color: Some(PluginColor::Blue),
-        };
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            paint(ui, pos2(20.0, 20.0), 9.0, &orb, Some("Noura"));
-        });
-        assert!(
-            !output
-                .shapes
-                .iter()
-                .any(|clipped| matches!(clipped.shape, Shape::Text(_))),
-            "Specular Orb avatar should not paint an initial letter"
-        );
-        output.textures_delta.clear();
-
-        let custom = avatar("📒");
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            paint(ui, pos2(20.0, 20.0), 9.0, &custom, Some("Bookkeeping"));
-        });
-        assert!(
-            output
-                .shapes
-                .iter()
-                .any(|clipped| matches!(clipped.shape, Shape::Text(_))),
-            "custom avatar text should paint text over the sphere"
-        );
-        output.textures_delta.clear();
     }
 }

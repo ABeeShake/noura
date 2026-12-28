@@ -117,37 +117,6 @@ fn expanded(harness: &Ui, name: &str) -> Option<bool> {
         .is_expanded()
 }
 
-/// Open the Settings sub-view of the side panel `panel`.
-fn open_settings(harness: &mut Ui, panel: &str) {
-    harness
-        .get_by_role_and_label(Role::Complementary, panel)
-        .get_by_role_and_label(Role::Button, "Settings")
-        .click();
-    settle(harness);
-    wait_until(harness, |harness| {
-        harness
-            .query_by_role_and_label(Role::Complementary, panel)
-            .is_some_and(|p| p.query_by_role_and_label(Role::Button, "Back").is_some())
-    });
-}
-
-/// Return from the Settings sub-view of `panel` back to Profile.
-fn back_to_profile(harness: &mut Ui, panel: &str) {
-    harness
-        .get_by_role_and_label(Role::Complementary, panel)
-        .get_by_role_and_label(Role::Button, "Back")
-        .click();
-    settle(harness);
-    wait_until(harness, |harness| {
-        harness
-            .query_by_role_and_label(Role::Complementary, panel)
-            .is_some_and(|p| {
-                p.query_by_role_and_label(Role::Button, "Settings")
-                    .is_some()
-            })
-    });
-}
-
 /// Open the Model picker of the panel `panel`, find `model` by typing its
 /// name, and pick it from the section of `provider`.
 fn pick_model(harness: &mut Ui, panel: &str, provider: &str, model: &str) {
@@ -406,7 +375,6 @@ fn the_panels_model_and_effort_menus_write_the_orbs_file() {
             .query_by_role_and_label(Role::Complementary, "Meetings")
             .is_some()
     });
-    open_settings(harness, "Meetings");
 
     pick_model(harness, "Meetings", "Claude", "Claude Opus 5.6");
     wait_until(harness, |_| {
@@ -460,7 +428,6 @@ fn the_panels_model_and_effort_menus_write_the_orbs_file() {
         &meetings.revision,
     )
     .unwrap();
-    back_to_profile(harness, "Meetings");
     wait_until(harness, |harness| {
         harness
             .query_by_role_and_label(Role::List, "Routines")
@@ -476,7 +443,6 @@ fn the_panels_model_and_effort_menus_write_the_orbs_file() {
 
     // A model that takes no effort has no menu for it, and the choice stays
     // for the next model.
-    open_settings(harness, "Meetings");
     pick_model(harness, "Meetings", "Local", "llama3");
     wait_until(harness, |_| {
         orb_file(&opened.root, "Meetings").contains("model: llama3")
@@ -519,7 +485,6 @@ fn a_model_without_a_known_effort_starts_at_default() {
         .get_by_role_and_label(Role::ListBoxOption, "Meetings")
         .click();
     settle(harness);
-    open_settings(harness, "Meetings");
     pick_model(harness, "Meetings", "Neuralwatt", "Kimi K3.1 Pro");
     let shows = |harness: &Ui, level: &str| {
         harness
@@ -992,11 +957,10 @@ fn an_orbs_message_box_holds_no_model_or_access_and_its_chat_shows_a_bare_one_in
         .get_by_role_and_label(Role::ListBoxOption, "Meetings")
         .click();
     settle(harness);
-    // The Orb keeps its model and its access in its Settings sub-view, and
+    // The Orb keeps its model and its access directly in its side panel, and
     // its message box holds neither.
     let form = harness.get_by_role_and_label(Role::Form, "Message Meetings");
     assert!(form.query_by_role(Role::ComboBox).is_none());
-    open_settings(harness, "Meetings");
     wait_until(harness, |harness| {
         harness
             .query_by_role_and_label(Role::Complementary, "Meetings")
@@ -1194,8 +1158,8 @@ fn a_new_orb_is_told_what_to_do_and_then_takes_a_routine() {
             .is_some()
     });
     let panel = harness.get_by_role_and_label(Role::Complementary, "Meetings");
-    // Profile shows About + Suggested ("Create a routine"), with Routines
-    // hidden while empty and Model/Access tucked behind Settings.
+    // Profile shows About, Suggested ("Create a routine"), and Model/Access
+    // directly in the panel, with Routines hidden while empty.
     let name = panel.get_by_role_and_label(Role::TextInput, "Name");
     let about = panel.get_by_role_and_label(Role::MultilineTextInput, WHAT_TO_DO);
     assert!(name.rect().bottom() <= about.rect().top());
@@ -1204,11 +1168,8 @@ fn a_new_orb_is_told_what_to_do_and_then_takes_a_routine() {
             .query_by_role_and_label(Role::Heading, "Routines")
             .is_none()
     );
-    assert!(
-        panel
-            .query_by_role_and_label(Role::ComboBox, "Model")
-            .is_none()
-    );
+    panel.get_by_role_and_label(Role::ComboBox, "Model");
+    panel.get_by_role_and_label(Role::ComboBox, "Access");
     panel.get_by_role_and_label(Role::Heading, "Suggested");
     panel.get_by_role_and_label(Role::Button, "Hide");
     panel.get_by_role_and_label(Role::Button, "Close");

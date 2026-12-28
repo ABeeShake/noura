@@ -1,9 +1,8 @@
-//! The Orb's right side panel: top bar with Settings gear and Close,
-//! centered avatar, editable name, Activity pill, and Profile / Activity /
-//! Settings sub-views. Profile shows About, Routines (kernel-drawn when
-//! non-empty), and contextual Suggested (Create a routine when empty).
-//! Settings holds Model, Effort, and kernel-drawn Runs on / Access /
-//! Connected tools (ADR 0009).
+//! The Orb's right side panel: Close button, centered avatar, editable
+//! name, Activity pill, and Profile / Activity sub-views. Profile shows
+//! About, Routines (kernel-drawn when non-empty), contextual Suggested
+//! (Create a routine when empty), and Model, Effort, and kernel-drawn
+//! Runs on / Access / Connected tools (ADR 0009).
 
 use std::{
     collections::HashSet,
@@ -21,8 +20,6 @@ use plugin_sdk::{
 use crate::{PanelView, State, look, page, reason};
 
 const PANEL: &str = "orb-panel";
-const SETTINGS_BTN: &str = "orb-panel-settings";
-const BACK_BTN: &str = "orb-panel-back";
 const CLOSE_BTN: &str = "orb-panel-close";
 const ACTIVITY_PILL: &str = "orb-panel-activity";
 const ROUTINES_HOST: &str = "orb-routines";
@@ -163,21 +160,6 @@ fn model_sections(models: &[Model], providers: &[Provider]) -> Vec<PickerSection
 pub(crate) fn draw(view: &mut View, state: &mut State, orb: &Orb) {
     let lang = locale::lang();
     let panel = view.side_panel(PANEL, &orb.title, WIDTH);
-    if state.panel_view == PanelView::Settings {
-        view.button(
-            panel,
-            BACK_BTN,
-            lang.pick("Settings", "Réglages", "Ajustes"),
-        );
-        view.button(panel, CLOSE_BTN, lang.pick("Close", "Fermer", "Cerrar"));
-        draw_settings(view, state, panel, orb);
-        return;
-    }
-    view.button(
-        panel,
-        SETTINGS_BTN,
-        lang.pick("Settings", "Réglages", "Ajustes"),
-    );
     view.button(panel, CLOSE_BTN, lang.pick("Close", "Fermer", "Cerrar"));
     view.large_avatar(panel, "orb-avatar", look::avatar(orb));
     view.editable(
@@ -212,7 +194,6 @@ pub(crate) fn draw(view: &mut View, state: &mut State, orb: &Orb) {
     match state.panel_view {
         PanelView::Profile => draw_profile(view, state, panel, orb),
         PanelView::Activity => draw_activity(view, state, panel, orb),
-        PanelView::Settings => {}
     }
 }
 
@@ -273,9 +254,10 @@ fn draw_profile(view: &mut View, state: &State, panel: u32, orb: &Orb) {
             lang.pick("Create a routine", "Créer une routine", "Crear una rutina"),
         );
     }
+    draw_settings(view, panel, orb);
 }
 
-fn draw_settings(view: &mut View, state: &State, panel: u32, orb: &Orb) {
+fn draw_settings(view: &mut View, panel: u32, orb: &Orb) {
     let lang = locale::lang();
     let providers = ai::providers().unwrap_or_default();
     let mut models = ai::models().unwrap_or_default();
@@ -327,9 +309,6 @@ fn draw_settings(view: &mut View, state: &State, panel: u32, orb: &Orb) {
         }
     }
     view.orb_capabilities(panel, CAPABILITIES_HOST, &orb.id);
-    if let Some(notice) = &state.panel_notice {
-        view.text(panel, "panel-notice", notice);
-    }
 }
 
 /// The ID of the field for what the Orb `id` should do, holding `body`. It
@@ -391,14 +370,6 @@ fn draw_activity(view: &mut View, state: &State, panel: u32, orb: &Orb) {
 
 pub(crate) fn handle(state: &mut State, event: Event) {
     match event {
-        Event::Pressed(node) if node == SETTINGS_BTN => {
-            state.panel_view = PanelView::Settings;
-            state.panel_notice = None;
-        }
-        Event::Pressed(node) if node == BACK_BTN => {
-            state.panel_view = PanelView::Profile;
-            state.panel_notice = None;
-        }
         Event::Pressed(node) if node == CLOSE_BTN => {
             state.panel = false;
             state.panel_view = PanelView::Profile;

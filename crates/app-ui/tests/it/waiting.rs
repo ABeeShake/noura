@@ -907,11 +907,6 @@ fn runs_on_writes_executors() {
     };
     let harness = &mut opened.harness;
     open_panel(harness, "Meetings");
-    harness
-        .get_by_role_and_label(Role::Complementary, "Meetings")
-        .get_by_role_and_label(Role::Button, "Settings")
-        .click();
-    settle(harness);
     let runs_on = harness.get_by_role_and_label(Role::ComboBox, "Runs on");
     assert_eq!(
         runs_on.accesskit_node().value().as_deref(),
@@ -946,11 +941,6 @@ fn the_panels_access_menu_sets_one_level_and_says_what_each_asks() {
     };
     let harness = &mut opened.harness;
     open_panel(harness, "Meetings");
-    harness
-        .get_by_role_and_label(Role::Complementary, "Meetings")
-        .get_by_role_and_label(Role::Button, "Settings")
-        .click();
-    settle(harness);
     for (level, line, access) in [
         (
             "Full access",

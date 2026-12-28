@@ -190,7 +190,7 @@ pub(crate) fn handle(state: &mut State, event: &Event) -> bool {
                 state.orb = Some(id.to_owned());
                 state.run = None;
                 state.panel = true;
-                state.panel_view = PanelView::Settings;
+                state.panel_view = PanelView::Profile;
                 state.notice = None;
                 state.panel_notice = None;
                 state.sidebar_notice = None;

@@ -521,7 +521,7 @@ fn orb_color_index(id: &str) -> usize {
 pub(super) fn orb_avatar(
     id: &str,
     _title: &str,
-    avatar: Option<&str>,
+    _avatar: Option<&str>,
     color: Option<&str>,
 ) -> crate::PluginAvatar {
     use crate::PluginColor as C;
@@ -544,11 +544,8 @@ pub(super) fn orb_avatar(
         }
         ORB_COLORS[orb_color_index(id)]
     });
-    let text = avatar
-        .filter(|text| !text.trim().is_empty())
-        .map(str::to_owned);
     crate::PluginAvatar {
-        text,
+        text: None,
         color: Some(color),
     }
 }
