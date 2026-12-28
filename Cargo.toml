@@ -9,6 +9,7 @@ members = [
     "crates/editor-core",
     "crates/editor-egui",
     "crates/graph-layout",
+    "crates/ics-import",
     "crates/kit-host",
     "crates/live-tests",
     "crates/local-core",
@@ -156,6 +157,8 @@ eframe = { version = "0.37", default-features = false, features = ["accesskit", 
 egui = "0.37"
 egui-wgpu = { version = "0.37", default-features = false }
 egui_kittest = "0.37"
+# Parses .ics calendar exports (RFC 5545) for calendar import. Apache-2.0 OR MIT.
+calcard = { version = "0.3.14", default-features = false }
 # Reads an Orb's schedule triggers, 5-field cron patterns, and finds their
 # times in the device's time zone through jiff. MIT.
 croner = { version = "=4.0.3", default-features = false, features = ["jiff"] }
