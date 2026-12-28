@@ -616,7 +616,8 @@ fn an_orb_another_account_widened_waits_until_review_and_approve() {
     wait_until(harness, |harness| orbs(harness) == ["Meetings, Review"]);
     assert!(harness.query_by_role(Role::AlertDialog).is_none());
 
-    // The inline card inside its conversation says why, with one action.
+    // The inline permission card inside its conversation shows why, lists
+    // the new capability, and lets you allow directly with no modal sheet.
     harness
         .get_by_role_and_label(Role::ListBox, "Orbs")
         .get_by_role_and_label(Role::ListBoxOption, "Meetings, Review")
@@ -629,38 +630,22 @@ fn an_orb_another_account_widened_waits_until_review_and_approve() {
     );
     let waits = harness
         .get_by_role(Role::Log)
-        .get_by_role_and_label(Role::Group, "Meetings is paused, Meetings");
+        .get_by_role_and_label(Role::Group, "Allow Meetings to run?, Meetings");
     waits.get_by_label("Someone changed what it can do.");
-    waits.get_by_role_and_label(Role::Button, "Review").click();
-    settle(harness);
-
-    // The kernel's sheet lists what it may do, the new part marked, and
-    // starts on Keep paused.
-    wait_until(harness, |harness| {
-        harness
-            .query_by_role_and_label(Role::Dialog, "Meetings is paused")
-            .is_some()
-    });
-    let sheet = harness.get_by_role_and_label(Role::Dialog, "Meetings is paused");
-    sheet.get_by_label("Someone changed what it can do.");
-    sheet
+    waits
         .get_by_role_and_label(Role::List, "Changes")
         .get_by_role_and_label(Role::ListItem, "Reach api.github.com");
-    assert!(
-        harness
-            .get_by_role_and_label(Role::Button, "Keep paused")
-            .is_focused()
-    );
+    waits.get_by_role_and_label(Role::Button, "Don't allow");
     assert_eq!(harness.unnamed_widgets(), Vec::<String>::new());
 
-    harness
-        .get_by_role_and_label(Role::Button, "Approve")
-        .click();
+    waits.get_by_role_and_label(Role::Button, "Allow").click();
     settle(harness);
     wait_until(harness, |harness| {
-        harness.query_by_role(Role::AlertDialog).is_none() && orbs(harness) == ["Meetings"]
+        harness.query_by_role(Role::Dialog).is_none()
+            && harness.query_by_role(Role::AlertDialog).is_none()
+            && orbs(harness) == ["Meetings"]
     });
-    // Yours, theirs, and the one Approve signed.
+    // Yours, theirs, and the one Allow signed.
     assert_eq!(grant_files(&opened.root, &created.id), 3);
 }
 

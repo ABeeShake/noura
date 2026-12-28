@@ -324,6 +324,9 @@ pub enum Pause {
     /// The newest grant is older than one this device accepted, as after a
     /// deleted grant or an older file restored.
     Older,
+    /// This device's signing key couldn't be read from the operating system's
+    /// credential store (e.g. locked keychain or denied access).
+    KeyUnavailable,
 }
 
 impl Pause {
@@ -340,6 +343,7 @@ impl Pause {
             Self::NotHere => "grant_not_here",
             Self::Revoked => "grant_revoked",
             Self::Older => "grant_older",
+            Self::KeyUnavailable => "grant_key_unavailable",
         }
     }
 
@@ -397,6 +401,11 @@ impl Pause {
                 "An older copy replaced its approval.",
                 "Une copie plus ancienne a remplacé son approbation.",
                 "Una copia anterior reemplazó su aprobación.",
+            ),
+            Self::KeyUnavailable => lang.pick(
+                "Couldn't read this device's signing key. Unlock your credential store and try again.",
+                "Impossible de lire la clé de signature de cet appareil. Déverrouillez votre trousseau et réessayez.",
+                "No se pudo leer la clave de firma de este dispositivo. Desbloquea tu almacén de credenciales e inténtalo de nuevo.",
             ),
         }
     }
@@ -999,10 +1008,10 @@ impl Grants {
         result
     }
 
-    /// This device's identity for an explicit user approval: reuse a recent
-    /// unchanged success, but retry immediately after an earlier failure or
-    /// when `own-cards.json` updated.
-    fn fresh_identity(&self) -> Result<Identity, GrantError> {
+    /// This device's identity for an explicit user approval or retry: reuse a
+    /// recent unchanged success, but retry immediately after an earlier
+    /// failure or when `own-cards.json` updated.
+    pub(crate) fn fresh_identity(&self) -> Result<Identity, GrantError> {
         let mut cached = lock(&self.identity);
         if let Some(entry) = cached.as_ref()
             && entry.result.is_ok()
@@ -1060,7 +1069,7 @@ impl Grants {
         };
         let identity = match self.identity() {
             Ok(identity) => identity,
-            Err(_) => return Err(Pause::UnknownDevice),
+            Err(_) => return Err(Pause::KeyUnavailable),
         };
         let mut marks = lock(&self.marks);
         let mut verdict = judge(
@@ -1756,5 +1765,124 @@ mod conformance {
         assert_eq!(secrets.reads.load(Ordering::SeqCst), 1);
         assert!(grants.fresh_identity().is_err());
         assert_eq!(secrets.reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn key_unavailable_pauses_accurately_and_recovers_on_fresh_identity() {
+        use std::sync::{
+            Mutex as StdMutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        struct ToggleSecrets {
+            locked: AtomicBool,
+            stored: StdMutex<std::collections::HashMap<String, String>>,
+        }
+
+        impl SyncCredentials for ToggleSecrets {
+            fn read(&self, reference: &str) -> local_core::Result<Zeroizing<String>> {
+                if self.locked.load(Ordering::SeqCst) {
+                    return Err(local_core::CoreError::new(
+                        "credential_store_failed",
+                        local_core::ErrorCategory::Credential,
+                        "keychain locked",
+                        "read",
+                    ));
+                }
+                self.stored
+                    .lock()
+                    .unwrap()
+                    .get(reference)
+                    .cloned()
+                    .map(Zeroizing::new)
+                    .ok_or_else(|| {
+                        local_core::CoreError::new(
+                            "credential_not_found",
+                            local_core::ErrorCategory::Credential,
+                            "missing",
+                            "read",
+                        )
+                    })
+            }
+
+            fn read_optional(
+                &self,
+                reference: &str,
+            ) -> local_core::Result<Option<Zeroizing<String>>> {
+                if self.locked.load(Ordering::SeqCst) {
+                    return Err(local_core::CoreError::new(
+                        "credential_store_failed",
+                        local_core::ErrorCategory::Credential,
+                        "keychain locked",
+                        "read",
+                    ));
+                }
+                Ok(self
+                    .stored
+                    .lock()
+                    .unwrap()
+                    .get(reference)
+                    .cloned()
+                    .map(Zeroizing::new))
+            }
+
+            fn write(&self, reference: &str, value: &str) -> local_core::Result<()> {
+                if self.locked.load(Ordering::SeqCst) {
+                    return Err(local_core::CoreError::new(
+                        "credential_store_failed",
+                        local_core::ErrorCategory::Credential,
+                        "keychain locked",
+                        "write",
+                    ));
+                }
+                self.stored
+                    .lock()
+                    .unwrap()
+                    .insert(reference.to_owned(), value.to_owned());
+                Ok(())
+            }
+        }
+
+        let app_data = tempfile::tempdir().unwrap();
+        let ws_dir = tempfile::tempdir().unwrap();
+        let orb_path = "Orbs/Gardener/Gardener.md";
+        std::fs::create_dir_all(ws_dir.path().join("Orbs/Gardener")).unwrap();
+        std::fs::write(
+            ws_dir.path().join(orb_path),
+            "---\nid: orb_01jd8x3k9q2m7v4c6b1n0p5r8t\ntype: orb\ntitle: Gardener\n\
+             created: 2026-11-01T10:00:00Z\nupdated: 2026-11-01T10:00:00Z\n---\nHelp.\n",
+        )
+        .unwrap();
+        let engine = WorkspaceEngine::create_with_app_data(ws_dir.path(), app_data.path()).unwrap();
+        let object = engine
+            .read_object("orb_01jd8x3k9q2m7v4c6b1n0p5r8t")
+            .unwrap();
+        let orb = workspace_format::orb::read_orb(&object).unwrap();
+        let now: Timestamp = "2026-11-16T14:00:00Z".parse().unwrap();
+
+        let secrets = Arc::new(ToggleSecrets {
+            locked: AtomicBool::new(false),
+            stored: StdMutex::default(),
+        });
+        let grants = Grants::new(app_data.path(), secrets.clone());
+        grants
+            .sign(&engine, &orb, &orb.capabilities(), Consent::Grant, "UTC")
+            .unwrap();
+        assert!(grants.check(&engine, &orb, now).is_ok());
+
+        // Lock the credential store and open a fresh Grants instance: check
+        // must report KeyUnavailable, never UnknownDevice.
+        secrets.locked.store(true, Ordering::SeqCst);
+        let locked_grants = Grants::new(app_data.path(), secrets.clone());
+        assert_eq!(
+            locked_grants.check(&engine, &orb, now),
+            Err(Pause::KeyUnavailable)
+        );
+        assert_eq!(Pause::KeyUnavailable.code(), "grant_key_unavailable");
+
+        // Unlocking and retrying via fresh_identity recovers immediately.
+        secrets.locked.store(false, Ordering::SeqCst);
+        assert!(locked_grants.fresh_identity().is_ok());
+        assert!(locked_grants.check(&engine, &orb, now).is_ok());
     }
 }

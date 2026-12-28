@@ -34,13 +34,20 @@ impl App {
         self.session.ai.orb_review()
     }
 
-    /// Answer the review sheet of the Orb `id`: Approve signs a grant of
-    /// what its file asks for; Keep paused leaves it waiting.
+    /// Answer an Orb's review: `approve == true` signs a grant for what its
+    /// file asks for; `approve == false` keeps it paused and dismisses its
+    /// inline permission card for this session.
     pub fn answer_orb_review(&mut self, id: &str, approve: bool) -> Result<(), AppError> {
         self.session
             .ai
             .answer_orb_review(id, approve)
             .map_err(review_error)
+    }
+
+    /// Retry reading this device's signing key from the credential store
+    /// (bypassing the cached failure TTL) and re-evaluate paused Orbs.
+    pub fn retry_orb_grant(&mut self) -> Result<(), AppError> {
+        self.session.ai.retry_orb_grant().map_err(review_error)
     }
 
     /// What the panel of the Orb `id` shows of what it may do: Runs on,

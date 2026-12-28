@@ -804,6 +804,11 @@ pub(crate) struct Ai {
     grants: crate::grants::Grants,
     /// The Orb whose grant the approval sheet shows.
     orb_review: Mutex<Option<String>>,
+    /// Orbs whose inline permission card was dismissed for this session via
+    /// "Don't allow", mapped to the Orb's revision at dismissal time. Cleared
+    /// automatically if the Orb's file changes, the user tries to message/run
+    /// it, or Noura restarts.
+    dismissed_reviews: Mutex<HashMap<String, String>>,
     /// The call you opened on the approval sheet with Details: its run and
     /// its ID.
     approval_sheet: Mutex<Option<(String, String)>>,
@@ -1052,6 +1057,7 @@ impl Ai {
             orb_edits: orbs::edits::Edits::load(app_data),
             grants: crate::grants::Grants::new(app_data, device_secrets),
             orb_review: Mutex::new(None),
+            dismissed_reviews: Mutex::new(HashMap::new()),
             approval_sheet: Mutex::new(None),
             waiting_on_screen: std::sync::Mutex::default(),
             unread_finished: Mutex::new(notices::UnreadFinished::default()),

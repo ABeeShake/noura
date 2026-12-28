@@ -1413,3 +1413,81 @@ async fn local_grant_upgrades_for_synced_devices_and_never_widens() {
         Err(Pause::Widened)
     );
 }
+
+/// Answering an Orb review works directly without opening a modal sheet:
+/// `Don't allow` keeps the Orb paused (signing nothing) and dismisses the
+/// inline card until the Orb's file changes or you try to message it; `Allow`
+/// signs immediately.
+#[test]
+fn direct_inline_review_dismisses_until_file_change_or_message_and_allows_directly() {
+    use app_core::{WaitingAction, WaitingKind};
+    let fixture = fixture_with(&orbs::meetings(
+        &["tasks__create"],
+        &[],
+        "2026-11-01T10:00:00Z",
+    ));
+    let mut app = launch(&fixture);
+    assert_eq!(orbs::orb(&app, MEETINGS).state, AiOrbState::Idle);
+    let granted = grant_files(&fixture, MEETINGS).len();
+
+    edit_outside(
+        &mut app,
+        &fixture,
+        "tools:\n- tasks__create\nnetwork:\n- api.github.com\n",
+        "Follow up.\n",
+    );
+    assert_eq!(orbs::orb(&app, MEETINGS).state, AiOrbState::Review);
+    let item = app
+        .waiting()
+        .into_iter()
+        .find(|item| item.orb.id == MEETINGS)
+        .expect("inline review waiting item");
+    assert_eq!(
+        item.actions(),
+        [WaitingAction::AllowOrb, WaitingAction::DenyOrb]
+    );
+    assert!(matches!(
+        &item.kind,
+        WaitingKind::Review {
+            changes,
+            key_unavailable: false,
+            ..
+        } if !changes.is_empty()
+    ));
+
+    // Don't allow signs nothing, keeps Orb paused, and dismisses the card.
+    app.act_on_waiting(&item, &WaitingAction::DenyOrb).unwrap();
+    assert_eq!(grant_files(&fixture, MEETINGS).len(), granted);
+    assert_eq!(orbs::orb(&app, MEETINGS).state, AiOrbState::Review);
+    assert!(app.waiting().is_empty());
+
+    // Changing the Orb's file clears the dismissal automatically.
+    edit_outside(
+        &mut app,
+        &fixture,
+        "tools:\n- tasks__create\nnetwork:\n- api.github.com\n- api.stripe.com\n",
+        "Follow up.\n",
+    );
+    let item = app
+        .waiting()
+        .into_iter()
+        .find(|item| item.orb.id == MEETINGS)
+        .expect("file edit restores inline review card");
+
+    // Dismiss again, then messaging the Orb restores it too.
+    app.act_on_waiting(&item, &WaitingAction::DenyOrb).unwrap();
+    assert!(app.waiting().is_empty());
+    assert!(app.send_to_orb(MEETINGS, "Check now").is_err());
+    let item = app
+        .waiting()
+        .into_iter()
+        .find(|item| item.orb.id == MEETINGS)
+        .expect("messaging paused Orb restores inline review card");
+
+    // Allow signs directly without opening orb_review().
+    assert!(app.orb_review().is_none());
+    app.act_on_waiting(&item, &WaitingAction::AllowOrb).unwrap();
+    assert_eq!(grant_files(&fixture, MEETINGS).len(), granted + 1);
+    assert_eq!(orbs::orb(&app, MEETINGS).state, AiOrbState::Idle);
+    assert!(app.waiting().is_empty());
+}

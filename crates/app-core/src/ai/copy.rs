@@ -1340,6 +1340,22 @@ mod tests {
             crate::grants::Pause::UnknownDevice.reason_in(Lang::Es),
             "Un dispositivo no reconocido aprobó esto."
         );
+        assert_eq!(
+            crate::grants::Pause::KeyUnavailable.code(),
+            "grant_key_unavailable"
+        );
+        assert_eq!(
+            crate::grants::Pause::KeyUnavailable.reason_in(Lang::En),
+            "Couldn't read this device's signing key. Unlock your credential store and try again."
+        );
+        assert_eq!(
+            crate::grants::Pause::KeyUnavailable.reason_in(Lang::Fr),
+            "Impossible de lire la clé de signature de cet appareil. Déverrouillez votre trousseau et réessayez."
+        );
+        assert_eq!(
+            crate::grants::Pause::KeyUnavailable.reason_in(Lang::Es),
+            "No se pudo leer la clave de firma de este dispositivo. Desbloquea tu almacén de credenciales e inténtalo de nuevo."
+        );
     }
 
     #[test]

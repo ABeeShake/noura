@@ -359,8 +359,8 @@ fn each_kind_draws_its_actions() {
         "redundant metadata should be omitted inline: {:?}",
         labels(&approval)
     );
-    let review = open_orb_card(harness, "Books", "Books is paused, Books");
-    assert_eq!(buttons(&review), ["Review"]);
+    let review = open_orb_card(harness, "Books", "Allow Books to run?, Books");
+    assert_eq!(buttons(&review), ["Allow", "Don't allow"]);
     assert!(labels(&review).contains(&"Someone changed what it can do.".to_owned()));
     let limit = open_orb_card(harness, "Research", "Keep reading., Research");
     assert_eq!(buttons(&limit), ["Continue"]);
@@ -564,8 +564,8 @@ fn an_approval_shows_above_the_question_in_the_conversation() {
     let harness = &mut opened.harness;
     settle(harness);
     assert!(!lists(harness));
-    let review = item(harness, "Books is paused, Books");
-    assert_eq!(buttons(&review), ["Review"]);
+    let review = item(harness, "Allow Books to run?, Books");
+    assert_eq!(buttons(&review), ["Allow", "Don't allow"]);
     let asked = item(harness, "Beans or peas?, Books");
     assert_eq!(buttons(&asked), ["Beans", "Peas"]);
     shows_in_view(harness, BEANS);
@@ -803,15 +803,19 @@ fn review_opens_the_review_sheet() {
     };
     widen_books(&mut opened);
     let harness = &mut opened.harness;
-    open_orb_card(harness, "Books", "Books is paused, Books")
-        .get_by_role_and_label(Role::Button, "Review")
-        .click();
-    settle(harness);
+    let card = open_orb_card(harness, "Books", "Allow Books to run?, Books");
     assert!(
-        harness
-            .query_by_role_and_label(Role::Dialog, "Books is paused")
+        card.query_by_label("Someone changed what it can do.")
             .is_some()
     );
+    let changes: Vec<String> = card
+        .get_by_role_and_label(Role::List, "Changes")
+        .query_all(By::new().role(Role::ListItem))
+        .filter_map(|change| change.accesskit_node().label())
+        .collect();
+    assert_eq!(changes, ["Reach api.stripe.com", "Full access"]);
+    assert_eq!(buttons(&card), ["Allow", "Don't allow"]);
+    assert!(harness.query_by_role(Role::Dialog).is_none());
 }
 
 #[test]
@@ -836,9 +840,10 @@ fn continue_grants_another_budget() {
     });
 }
 
-/// The review sheet: a dialog named "{Orb} is paused", the reason, a list
-/// with an item for each change, then Keep paused, which has the
-/// keyboard, and Approve. Escape keeps the Orb paused; Approve lets it run.
+/// Direct inline permission card: shows the reason and each capability change,
+/// `Don't allow` keeps the Orb paused without signing and dismisses the card
+/// for this session (returning when you message it or its file changes), and
+/// `Allow` signs the grant directly with no modal.
 #[test]
 fn approve_and_keep_paused() {
     let Some(mut opened) = opened() else {
@@ -846,43 +851,38 @@ fn approve_and_keep_paused() {
     };
     widen_books(&mut opened);
     let harness = &mut opened.harness;
-    let books = id(harness, "Books");
-    app(harness).review_orb(&books).unwrap();
-    settle(harness);
-    let sheet = harness.get_by_role_and_label(Role::Dialog, "Books is paused");
+    let card = open_orb_card(harness, "Books", "Allow Books to run?, Books");
     assert!(
-        sheet
-            .query_by_label("Someone changed what it can do.")
+        card.query_by_label("Someone changed what it can do.")
             .is_some()
     );
-    let changes: Vec<String> = sheet
+    let changes: Vec<String> = card
         .get_by_role_and_label(Role::List, "Changes")
         .query_all(By::new().role(Role::ListItem))
         .filter_map(|change| change.accesskit_node().label())
         .collect();
     assert_eq!(changes, ["Reach api.stripe.com", "Full access"]);
-    assert!(
-        sheet
-            .get_by_role_and_label(Role::Button, "Keep paused")
-            .is_focused()
-    );
-    press(harness, Key::Escape);
-    settle(harness);
-    assert!(
-        harness
-            .query_by_role_and_label(Role::Dialog, "Books is paused")
-            .is_none()
-    );
-    assert_eq!(state(harness, "Books"), AiOrbState::Review);
 
-    let books = id(harness, "Books");
-    app(harness).review_orb(&books).unwrap();
-    settle(harness);
-    harness
-        .get_by_role_and_label(Role::Dialog, "Books is paused")
-        .get_by_role_and_label(Role::Button, "Approve")
+    // Don't allow keeps the Orb paused (no grant signed) and dismisses the card.
+    card.get_by_role_and_label(Role::Button, "Don't allow")
         .click();
     settle(harness);
+    assert!(harness.query_by_role(Role::Dialog).is_none());
+    assert_eq!(state(harness, "Books"), AiOrbState::Review);
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Group, "Allow Books to run?, Books")
+            .is_none()
+    );
+
+    // Trying to message the paused Orb brings the inline permission card back.
+    let books = id(harness, "Books");
+    assert!(app(harness).send_to_orb(&books, "Run now").is_err());
+    settle(harness);
+    let card = item(harness, "Allow Books to run?, Books");
+    card.get_by_role_and_label(Role::Button, "Allow").click();
+    settle(harness);
+    assert!(harness.query_by_role(Role::Dialog).is_none());
     assert_eq!(state(harness, "Books"), AiOrbState::Idle);
     assert!(harness.state().app().waiting().is_empty());
 }
@@ -1475,8 +1475,8 @@ fn answered_choice_question_renders_as_settled_card_without_user_bubble() {
     }));
 }
 
-/// A brand-new paused Orb with zero messages still renders the inline Review
-/// card above the composer with no "Waiting for you" heading.
+/// A brand-new paused Orb with zero messages still renders the direct inline
+/// permission card above the composer with no "Waiting for you" heading.
 #[test]
 fn empty_paused_orb_shows_inline_review_card() {
     let Some(mut opened) = opened() else {
@@ -1484,8 +1484,8 @@ fn empty_paused_orb_shows_inline_review_card() {
     };
     widen_books(&mut opened);
     let harness = &mut opened.harness;
-    let card = open_orb_card(harness, "Books", "Books is paused, Books");
-    assert_eq!(buttons(&card), ["Review"]);
+    let card = open_orb_card(harness, "Books", "Allow Books to run?, Books");
+    assert_eq!(buttons(&card), ["Allow", "Don't allow"]);
     assert!(labels(&card).contains(&"Someone changed what it can do.".to_owned()));
     assert!(!lists(harness));
 }

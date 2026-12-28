@@ -593,7 +593,8 @@ fn an_orb_that_waits_for_review_says_so_once() {
         };
         let state = format!("provider: {provider}, talked: {talked}");
         for _ in 0..2 {
-            assert_eq!(count(harness, Role::Button, "Review"), 1, "{state}");
+            assert_eq!(count(harness, Role::Button, "Allow"), 1, "{state}");
+            assert_eq!(count(harness, Role::Button, "Don't allow"), 1, "{state}");
             let says = |said: &str| {
                 harness
                     .query_all(By::new().role(Role::Label))
@@ -616,10 +617,10 @@ fn an_orb_that_waits_for_review_says_so_once() {
             settle(harness);
         }
         harness
-            .get_by_role_and_label(Role::Button, "Review")
-            .click();
-        settle(harness);
-        harness.get_by_role_and_label(Role::Dialog, "Gardener is paused");
+            .get_by_role_and_label(Role::Group, "Allow Gardener to run?, Gardener")
+            .get_by_role_and_label(Role::List, "Changes")
+            .get_by_role_and_label(Role::ListItem, "Reach api.github.com");
+        assert!(harness.query_by_role(Role::Dialog).is_none());
     }
 }
 

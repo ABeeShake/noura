@@ -20,8 +20,12 @@ pub enum WaitingAction {
     Choose(String),
     /// Open the run, with its message box ready for your words.
     Reply,
-    /// Open the review sheet of a paused Orb.
-    Review,
+    /// Approve a paused Orb directly from its inline permission card.
+    AllowOrb,
+    /// Keep a paused Orb paused and dismiss its inline card for this session.
+    DenyOrb,
+    /// Retry reading this device's signing key from the credential store.
+    RetryKey,
     /// Give a run that reached a limit another budget.
     Continue,
     /// Open the settings that connect a provider, which a run needs to go
@@ -55,7 +59,14 @@ impl WaitingItem {
                 .map(WaitingAction::Choose)
                 .chain([WaitingAction::Reply])
                 .collect(),
-            WaitingKind::Review { .. } => vec![WaitingAction::Review],
+            WaitingKind::Review {
+                key_unavailable: true,
+                ..
+            } => vec![WaitingAction::RetryKey],
+            WaitingKind::Review {
+                key_unavailable: false,
+                ..
+            } => vec![WaitingAction::AllowOrb, WaitingAction::DenyOrb],
             WaitingKind::Limit {
                 no_provider: true, ..
             } => vec![WaitingAction::ConnectProvider],
@@ -92,7 +103,9 @@ impl WaitingAction {
             Self::Details => lang.pick("Details", "Détails", "Detalles"),
             Self::Choose(choice) => choice,
             Self::Reply => lang.pick("Reply", "Répondre", "Responder"),
-            Self::Review => lang.pick("Review", "Vérifier", "Revisar"),
+            Self::AllowOrb => lang.pick("Allow", "Autoriser", "Permitir"),
+            Self::DenyOrb => lang.pick("Don't allow", "Ne pas autoriser", "No permitir"),
+            Self::RetryKey => lang.pick("Try again", "Réessayer", "Intentar de nuevo"),
             Self::Continue => lang.pick("Continue", "Continuer", "Continuar"),
             Self::ConnectProvider => lang.pick(
                 "Connect a provider",
@@ -125,9 +138,10 @@ fn proposal_error(error: plugin_host::ServiceError) -> AppError {
     }
 }
 
-/// The AI service's version, the files' listing version and the calls
-/// and questions that wait: what Waiting for you follows.
-pub(super) type Versions = (u64, u64, u64);
+/// The AI service's version, the files' listing version, the calls and
+/// questions that wait, and the active display language: what Waiting for
+/// you follows.
+pub(super) type Versions = (u64, u64, u64, crate::i18n::Lang);
 
 /// Waiting for you as `versions` showed it.
 pub(super) struct Seen {
@@ -225,6 +239,7 @@ impl App {
             self.session.ai.version(),
             self.session.listing_version(),
             self.session.ai.waiting_fingerprint(),
+            self.lang(),
         )
     }
 
@@ -285,7 +300,14 @@ impl App {
                 self.open_ai_run(&item.orb.id, item.run.as_ref(), true);
                 Ok(())
             }
-            (WaitingKind::Review { .. }, _) => self.review_orb(&item.orb.id),
+            (WaitingKind::Review { .. }, WaitingAction::AllowOrb) => {
+                self.answer_orb_review(&item.orb.id, true)
+            }
+            (WaitingKind::Review { .. }, WaitingAction::DenyOrb) => {
+                self.answer_orb_review(&item.orb.id, false)
+            }
+            (WaitingKind::Review { .. }, WaitingAction::RetryKey) => self.retry_orb_grant(),
+            (WaitingKind::Review { .. }, _) => Err(gone()),
             (WaitingKind::Limit { .. }, WaitingAction::ConnectProvider) => {
                 let plugin = crate::ai::orbs::plugin_for_orb(&item.orb.id);
                 self.open_settings_at(&format!("{}{plugin}", crate::plugins::SETTINGS_PREFIX));

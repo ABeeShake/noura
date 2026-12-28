@@ -272,6 +272,16 @@ fn inline_card(
                     if !detail.trim().is_empty() {
                         crate::common::muted(ui, detail);
                     }
+                    if let WaitingKind::Review {
+                        changes,
+                        key_unavailable: false,
+                        ..
+                    } = &item.kind
+                        && !changes.is_empty()
+                    {
+                        ui.add_space(SPACE_4);
+                        review_changes(ui, changes, inner, lang);
+                    }
                     if let WaitingKind::Proposal { proposal } = &item.kind {
                         ui.add_space(SPACE_4);
                         Frame::new()
@@ -291,7 +301,15 @@ fn inline_card(
                                 );
                             });
                     }
-                    if !actions.is_empty() {
+                    if let [only] = actions.as_slice() {
+                        ui.add_space(SPACE_8);
+                        if crate::common::Btn::new(only.label_in(lang))
+                            .show(ui)
+                            .clicked()
+                        {
+                            pressed = Some(only.clone());
+                        }
+                    } else if actions.len() >= 2 {
                         ui.add_space(SPACE_8);
                         ui.spacing_mut().item_spacing.y = SPACE_4;
                         for (index, action) in actions.iter().enumerate() {
@@ -349,6 +367,97 @@ pub(crate) fn answered_choice_card(ui: &mut Ui, answered: &AnsweredChoice, width
                 });
             });
     });
+}
+
+/// Compact capability additions/removals shown directly inside an inline
+/// Orb permission card.
+fn review_changes(
+    ui: &mut Ui,
+    changes: &[app_core::grants::CapabilityChange],
+    width: f32,
+    lang: app_core::i18n::Lang,
+) {
+    let palette = Palette::of(ui.ctx());
+    let builder = UiBuilder::new()
+        .accessibility_role(Role::List)
+        .accessibility_label(lang.pick("Changes", "Modifications", "Cambios"));
+    ui.bounded_scope(builder, |ui| {
+        Frame::new()
+            .fill(palette.muted)
+            .corner_radius(control_sm_radius())
+            .inner_margin(crate::theme::margin_xy(SPACE_12, SPACE_8))
+            .show(ui, |ui| {
+                let inner = (width - 2.0 * SPACE_12).max(0.0);
+                ui.set_width(inner);
+                egui::ScrollArea::vertical()
+                    .id_salt("inline-review-changes")
+                    .max_height(140.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = SPACE_4;
+                        for change in changes {
+                            review_change_row(ui, change, inner, lang);
+                        }
+                    });
+            });
+    });
+}
+
+fn review_change_row(
+    ui: &mut Ui,
+    change: &app_core::grants::CapabilityChange,
+    width: f32,
+    lang: app_core::i18n::Lang,
+) {
+    let palette = Palette::of(ui.ctx());
+    let spoken = if change.added {
+        change.words.clone()
+    } else {
+        let words = &change.words;
+        match lang {
+            app_core::i18n::Lang::En => format!("Remove: {words}"),
+            app_core::i18n::Lang::Fr => format!("Retirer : {words}"),
+            app_core::i18n::Lang::Es => format!("Quitar: {words}"),
+        }
+    };
+    let sign_room = 18.0;
+    let text_room = (width - sign_room).max(0.0);
+    let galley = ui.painter().layout(
+        change.words.clone(),
+        font(ui.ctx(), BODY_SIZE, Weight::Regular),
+        palette.foreground,
+        text_room,
+    );
+    let height = galley.size().y.max(20.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(Role::ListItem, true, spoken.as_str()));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let sign = Rect::from_center_size(
+            pos2(rect.left() + 6.0, rect.top() + height / 2.0),
+            vec2(10.0, 10.0),
+        );
+        let mid = sign.center();
+        let stroke = Stroke::new(1.3, palette.muted_foreground);
+        painter.line_segment(
+            [pos2(sign.left(), mid.y), pos2(sign.right(), mid.y)],
+            stroke,
+        );
+        if change.added {
+            painter.line_segment(
+                [pos2(mid.x, sign.top()), pos2(mid.x, sign.bottom())],
+                stroke,
+            );
+        }
+        painter.galley(
+            pos2(
+                rect.left() + sign_room,
+                rect.top() + (height - galley.size().y) / 2.0,
+            ),
+            galley,
+            palette.foreground,
+        );
+    }
 }
 
 /// One stacked choice row: a subtle circular letter badge (`A`, `B`, ...)

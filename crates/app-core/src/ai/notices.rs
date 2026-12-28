@@ -115,7 +115,7 @@ pub fn waiting_notice(item: &WaitingItem, lang: Lang) -> OrbNotice {
             )
         }
         WaitingKind::Question { text, .. } => first_sentence(text),
-        WaitingKind::Review { reason } => crate::format_in!(
+        WaitingKind::Review { reason, .. } => crate::format_in!(
             lang,
             "Paused. {reason}",
             "En pause. {reason}",

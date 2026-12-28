@@ -178,7 +178,7 @@ impl Plugin for OrbsPlugin {
         {
             let mut state = state();
             state.orb = Some(opening.orb);
-            state.run = Some(opening.run);
+            state.run = (!opening.run.is_empty()).then_some(opening.run);
             state.notice = None;
         }
     }

@@ -906,18 +906,62 @@ impl Ai {
         self.reason_words(&self.pause_reason(engine, orb, pause))
     }
 
-    /// Answer the review sheet: Approve signs a grant of what the Orb's
-    /// file asks for now; Keep paused leaves it waiting.
-    pub(crate) fn answer_orb_review(&self, id: &str, approve: bool) -> Result<(), ServiceError> {
-        let open = lock(&self.orb_review).take();
-        if open.as_deref() != Some(id) {
-            return Err(ServiceError::NotFound(id.to_owned()));
+    /// Retry reading this device's signing key from the credential store
+    /// (bypassing the cached failure TTL) and re-evaluate paused Orbs.
+    pub(crate) fn retry_orb_grant(&self) -> Result<(), ServiceError> {
+        let result = self.grants.fresh_identity();
+        self.changed();
+        match result {
+            Ok(_) => {
+                self.orb_signal.nudge();
+                Ok(())
+            }
+            Err(error) => Err(ServiceError::Failed(error.0)),
         }
+    }
+
+    /// Clear any session dismissal for the Orb `id`'s inline permission card.
+    pub(crate) fn undismiss_orb_review(&self, id: &str) {
+        if lock(&self.dismissed_reviews).remove(id).is_some() {
+            self.changed();
+        }
+    }
+
+    /// Whether the inline permission card for the Orb `id` at `revision` was
+    /// dismissed via "Don't allow" during this session. Prunes stale entries
+    /// automatically when the Orb's file revision changes.
+    pub(crate) fn is_review_dismissed(&self, id: &str, revision: &str) -> bool {
+        let mut dismissed = lock(&self.dismissed_reviews);
+        match dismissed.get(id) {
+            Some(saved) if saved == revision => true,
+            Some(_) => {
+                dismissed.remove(id);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Answer an Orb's review: `approve == true` signs a grant for what the
+    /// Orb's file asks for now; `approve == false` keeps the Orb paused
+    /// (signing nothing, ADR 0009) and dismisses its inline permission card
+    /// for this session until its file changes or you try to run it.
+    /// Safe to call directly from the inline card without opening a modal.
+    pub(crate) fn answer_orb_review(&self, id: &str, approve: bool) -> Result<(), ServiceError> {
+        {
+            let mut open = lock(&self.orb_review);
+            if open.as_deref() == Some(id) {
+                *open = None;
+            }
+        }
+        let engine = self.orb_engine()?;
+        let orb = read(&engine, id)?;
         if approve {
-            let engine = self.orb_engine()?;
-            let orb = read(&engine, id)?;
+            lock(&self.dismissed_reviews).remove(id);
             self.grant_orb(&engine, &orb)?;
             self.orb_signal.nudge();
+        } else {
+            lock(&self.dismissed_reviews).insert(id.to_owned(), orb.revision);
         }
         self.changed();
         Ok(())
@@ -1483,6 +1527,7 @@ impl Ai {
             return Err(ServiceError::Failed("The message is empty.".to_owned()));
         }
         self.clear_unread_divider(id);
+        self.undismiss_orb_review(id);
         let engine = self.orb_engine()?;
         let orb = read(&engine, id)?;
         self.note_activity();
