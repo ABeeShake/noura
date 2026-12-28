@@ -137,7 +137,8 @@ pub(super) fn large(ui: &mut Ui, avatar: &PluginAvatar) {
 const PILL_HEIGHT: f32 = SMALL * 2.0 + 12.0;
 
 /// A pill button: its avatar and label in a rounded box, filled while what
-/// it opens shows or you point at it. A press sends `pressed`.
+/// it opens shows or you point at it. Hovering or focusing reveals a right
+/// chevron with a short animation. A press sends `pressed`.
 pub(super) fn pill(ui: &mut Ui, node: &ViewNode, kit: &mut Kit) {
     let ViewKind::Pill {
         label,
@@ -147,6 +148,8 @@ pub(super) fn pill(ui: &mut Ui, node: &ViewNode, kit: &mut Kit) {
     else {
         return;
     };
+    const CHEVRON_ICON: f32 = 12.0;
+    const CHEVRON_ROOM: f32 = SPACE_4 + CHEVRON_ICON;
     let palette = Palette::of(ui.ctx());
     let text_font = font(ui.ctx(), BODY_SIZE, Weight::Medium);
     let lead = if avatar.is_some() {
@@ -155,7 +158,21 @@ pub(super) fn pill(ui: &mut Ui, node: &ViewNode, kit: &mut Kit) {
         0.0
     };
     let padding = vec2(if avatar.is_some() { 8.0 } else { 14.0 }, 6.0);
-    let room = (ui.available_width() - padding.x - lead - 14.0).max(0.0);
+    let id = kit.id(&node.id);
+    let anim_id = id.with("chevron");
+    let show_last = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(anim_id))
+        .unwrap_or(false);
+    let duration = crate::theme::anim_time(ui.ctx(), 0.16);
+    let chevron_t = if duration == 0.0 {
+        f32::from(show_last)
+    } else {
+        ui.ctx()
+            .animate_bool_with_time(anim_id, show_last, duration)
+    };
+    let extra = CHEVRON_ROOM * chevron_t;
+    let room = (ui.available_width() - padding.x - lead - 14.0 - extra).max(0.0);
     let galley = egui::WidgetText::from(egui::RichText::new(label).font(text_font)).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
@@ -163,12 +180,17 @@ pub(super) fn pill(ui: &mut Ui, node: &ViewNode, kit: &mut Kit) {
         egui::TextStyle::Body,
     );
     let size = vec2(
-        (lead + galley.size().x + 14.0 + padding.x).min(ui.available_width()),
+        (lead + galley.size().x + extra + 14.0 + padding.x).min(ui.available_width()),
         PILL_HEIGHT,
     );
-    let id = kit.id(&node.id);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let response = ui.interact(rect, id, Sense::click());
+    let show_now = response.hovered() || response.has_focus();
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(anim_id, show_now));
+    if show_now != show_last {
+        ui.ctx().request_repaint();
+    }
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.as_str()));
     let expanded = *open;
     ui.ctx().accesskit_node_builder(response.id, |builder| {
@@ -218,7 +240,25 @@ pub(super) fn pill(ui: &mut Ui, node: &ViewNode, kit: &mut Kit) {
             x += lead;
         }
         let at = Align2::LEFT_CENTER.anchor_size(pos2(x, rect.center().y), galley.size());
+        let text_right = at.right();
         ui.painter().galley(at.min, galley, palette.foreground);
+        if chevron_t > 0.01 {
+            let offset = (1.0 - chevron_t) * -4.0;
+            let icon_rect = Rect::from_center_size(
+                pos2(
+                    text_right + SPACE_4 + CHEVRON_ICON / 2.0 + offset,
+                    rect.center().y,
+                ),
+                vec2(CHEVRON_ICON, CHEVRON_ICON),
+            );
+            crate::icons::paint(
+                painter,
+                crate::icons::CARET_RIGHT,
+                icon_rect,
+                palette.muted_foreground.gamma_multiply(chevron_t),
+                false,
+            );
+        }
     }
     if response.clicked() {
         kit.events.push(PluginEvent::Pressed(node.id.clone()));

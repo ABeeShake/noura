@@ -57,8 +57,6 @@ struct State {
     naming: bool,
     /// Why the last Orb creation or sidebar action failed.
     sidebar_notice: Option<String>,
-    /// Choices of the pending question, by button node ID.
-    choices: BTreeMap<String, String>,
     /// The run opened in the run view, if any.
     run: Option<String>,
     /// The run whose page is open and which has a message of yours waiting,
@@ -82,7 +80,6 @@ static STATE: Mutex<State> = Mutex::new(State {
     renaming_orb: None,
     naming: false,
     sidebar_notice: None,
-    choices: BTreeMap::new(),
     run: None,
     follows: None,
     all_runs: None,

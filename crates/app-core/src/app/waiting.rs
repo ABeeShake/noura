@@ -135,6 +135,13 @@ pub(super) struct Seen {
     items: Vec<WaitingItem>,
 }
 
+/// Cached answered preset-choice questions keyed by `(ai_version, listing_version)`.
+#[derive(Default)]
+pub(super) struct AnsweredCache {
+    versions: (u64, u64),
+    by_target: std::collections::HashMap<String, Vec<crate::AnsweredChoice>>,
+}
+
 impl App {
     /// Add a browser wait for a test, as a browser tool's sensitive field
     /// raises it.
@@ -387,8 +394,48 @@ impl App {
     }
 
     /// Note where a window you work in shows Waiting for you this frame.
-    /// Nothing listed there sends a notification.
+    /// Nothing listed there sends a notification, and any unread finished
+    /// badge for a conversation shown now clears.
     pub fn set_waiting_on_screen(&mut self, shown: Vec<WaitingScope>) {
         self.session.ai.set_waiting_on_screen(shown);
+    }
+
+    /// Whether the chat or Orb `id` on `page_id` has an unread finished turn.
+    pub fn is_unread_finished(&self, page_id: &str, id: &str) -> bool {
+        self.session.ai.is_unread_finished(page_id, id)
+    }
+
+    /// Mark `id` on `page_id` as finished unread (unless currently viewed),
+    /// for tests.
+    #[cfg(feature = "test-hooks")]
+    pub fn mark_finished_unread(&mut self, page_id: &str, id: &str) {
+        self.session.ai.mark_finished_unread(page_id, id);
+    }
+
+    /// Answered preset-choice questions in the conversation `to` (a plain
+    /// chat ID or custom Orb ID), cached until the AI service or workspace
+    /// files change so idle frames perform no disk I/O.
+    pub fn answered_choices(&self, to: &str) -> Vec<crate::AnsweredChoice> {
+        let versions = (self.session.ai.version(), self.session.listing_version());
+        let mut cache = self
+            .answered_choices_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.versions != versions {
+            cache.versions = versions;
+            cache.by_target.clear();
+        }
+        if let Some(hit) = cache.by_target.get(to) {
+            return hit.clone();
+        }
+        let computed = self.session.ai.answered_choices(to);
+        cache.by_target.insert(to.to_owned(), computed.clone());
+        computed
+    }
+
+    /// Clear any unread finished badge for `id`, for tests.
+    #[cfg(feature = "test-hooks")]
+    pub fn clear_finished_unread(&mut self, id: &str) {
+        self.session.ai.clear_finished_unread(id);
     }
 }

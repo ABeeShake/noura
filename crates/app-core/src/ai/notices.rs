@@ -176,6 +176,46 @@ pub fn finished_notice(finished: &FinishedRun, lang: Lang) -> Option<OrbNotice> 
     })
 }
 
+/// Chats and custom Orbs that finished a turn while not open in a focused
+/// window, kept in memory only so old history never shows unread dots.
+#[derive(Debug, Default)]
+pub(crate) struct UnreadFinished {
+    chats: std::collections::BTreeSet<String>,
+    orbs: std::collections::BTreeSet<String>,
+}
+
+impl UnreadFinished {
+    pub(crate) fn mark(&mut self, page_id: &str, id: String) -> bool {
+        match page_id {
+            crate::rail::CHAT_PAGE => self.chats.insert(id),
+            crate::rail::ORBS_PAGE => self.orbs.insert(id),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn clear(&mut self, id: &str) -> bool {
+        let chat = self.chats.remove(id);
+        let orb = self.orbs.remove(id);
+        chat || orb
+    }
+
+    pub(crate) fn contains(&self, page_id: &str, id: &str) -> bool {
+        match page_id {
+            crate::rail::CHAT_PAGE => self.chats.contains(id),
+            crate::rail::ORBS_PAGE => self.orbs.contains(id),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn any_on(&self, page_id: &str) -> bool {
+        match page_id {
+            crate::rail::CHAT_PAGE => !self.chats.is_empty(),
+            crate::rail::ORBS_PAGE => !self.orbs.is_empty(),
+            _ => false,
+        }
+    }
+}
+
 /// What notifications already went out, so each thing notifies once.
 #[derive(Debug, Default)]
 pub(crate) struct Sent {

@@ -583,17 +583,22 @@ fn an_orb_another_account_widened_waits_until_review_and_approve() {
     wait_until(harness, |harness| orbs(harness) == ["Meetings, Review"]);
     assert!(harness.query_by_role(Role::AlertDialog).is_none());
 
-    // The card over its conversation says why, with one action.
+    // The inline card inside its conversation says why, with one action.
     harness
         .get_by_role_and_label(Role::ListBox, "Orbs")
         .get_by_role_and_label(Role::ListBoxOption, "Meetings, Review")
         .click();
     settle(harness);
-    let waits = harness.get_by_role_and_label(Role::List, "Waiting for you");
+    assert!(
+        harness
+            .query_by_role_and_label(Role::List, "Waiting for you")
+            .is_none()
+    );
+    let waits = harness
+        .get_by_role(Role::Log)
+        .get_by_role_and_label(Role::Group, "Meetings is paused, Meetings");
     waits.get_by_label("Someone changed what it can do.");
-    harness
-        .get_by_role_and_label(Role::Button, "Review")
-        .click();
+    waits.get_by_role_and_label(Role::Button, "Review").click();
     settle(harness);
 
     // The kernel's sheet lists what it may do, the new part marked, and

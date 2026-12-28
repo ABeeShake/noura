@@ -86,6 +86,7 @@ pub use speech::{
     FirstSpeechModel, SPEECH_LANGUAGES, ShortcutStatus, SpeechModelFilter, SpeechModelRow,
     SpeechModelSection, SpeechModelsPage, SpeechShortcut, speech_language_name,
 };
+pub use view::RailBadge;
 pub use waiting::WaitingAction;
 
 /// What the window shows.
@@ -338,6 +339,9 @@ pub struct App {
     /// Waiting for you as the AI service and the files last showed it,
     /// so drawing it reads no file.
     waiting: std::sync::Mutex<Option<waiting::Seen>>,
+    /// Answered preset-choice questions cached per conversation ID and
+    /// `(ai_version, listing_version)`, so idle frames read no file.
+    answered_choices_cache: std::sync::Mutex<waiting::AnsweredCache>,
     /// The tray/menu bar menu as `waiting_versions()` last showed it.
     tray_menu: std::sync::Mutex<Option<notices::TrayMenuSeen>>,
     /// The versions the Orbs' notifications last followed.
@@ -557,6 +561,7 @@ impl App {
             page_opened: None,
             ai_seen: 0,
             waiting: std::sync::Mutex::default(),
+            answered_choices_cache: std::sync::Mutex::default(),
             tray_menu: std::sync::Mutex::default(),
             notices_seen: None,
             plugin_acts_seen: 0,

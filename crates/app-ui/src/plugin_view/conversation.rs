@@ -85,6 +85,8 @@ struct Held {
     end: f32,
     /// Whether it kept to its end last frame.
     kept: bool,
+    /// The waiting item IDs shown inline last frame.
+    waiting_ids: Vec<String>,
 }
 
 /// The part of `page`, the room inside the page's 24-point margins, that a
@@ -136,9 +138,34 @@ pub(super) fn conversation(ui: &mut Ui, node: &ViewNode, label: &str, kit: &mut 
         .accessibility_label(label);
     let mut log = ui.new_child(builder);
     log.set_node_bounds(rect);
+    let (waiting_scope, inline_waiting, answered) = match kit.place {
+        super::Place::Page(page @ (app_core::CHAT_PAGE | app_core::ORBS_PAGE))
+            if node.id == "conversation" =>
+        {
+            let scope = kit.app.waiting_scope(page);
+            let (items, answered) = match &scope {
+                app_core::WaitingScope::In(to) => (
+                    crate::waiting::inline_items(kit.app, &scope),
+                    kit.app.answered_choices(to),
+                ),
+                app_core::WaitingScope::All => (Vec::new(), Vec::new()),
+            };
+            (Some(scope), items, answered)
+        }
+        _ => (None, Vec::new(), Vec::new()),
+    };
+    if let Some(scope) = &waiting_scope {
+        crate::waiting::note_drawn(ui, scope);
+    }
+    let waiting_ids: Vec<String> = inline_waiting.iter().map(|item| item.id.clone()).collect();
+    let new_waiting = waiting_ids.iter().any(|id| !held.waiting_ids.contains(id));
+    if new_waiting && held.kept {
+        held.to_end = true;
+    }
     let empty = body
         .iter()
-        .all(|child| matches!(child.kind, ViewKind::Empty { .. }));
+        .all(|child| matches!(child.kind, ViewKind::Empty { .. }))
+        && inline_waiting.is_empty();
     if empty && composer.is_none() {
         let area = Rect::from_min_max(pos2(left, rect.top()), pos2(left + column, rect.bottom()));
         let mut column_ui = log.new_child(
@@ -217,6 +244,7 @@ pub(super) fn conversation(ui: &mut Ui, node: &ViewNode, label: &str, kit: &mut 
                 &mut log,
                 node,
                 body,
+                (&inline_waiting, &answered),
                 (messages, left, column),
                 &mut held,
                 kit,
@@ -225,6 +253,7 @@ pub(super) fn conversation(ui: &mut Ui, node: &ViewNode, label: &str, kit: &mut 
     }
     kit.quiet = quiet;
     held.first = first(body);
+    held.waiting_ids = waiting_ids;
     ui.data_mut(|data| data.insert_temp(held_id, held));
 }
 
@@ -244,6 +273,7 @@ fn messages_area(
     ui: &mut Ui,
     node: &ViewNode,
     body: &[ViewNode],
+    (inline_waiting, answered): (&[app_core::WaitingItem], &[app_core::AnsweredChoice]),
     (area, left, column): (Rect, f32, f32),
     held: &mut Held,
     kit: &mut Kit,
@@ -306,7 +336,10 @@ fn messages_area(
             |ui| {
                 ui.set_width(column);
                 ui.spacing_mut().item_spacing.y = ROWS;
-                draw_rows(ui, body, &mut rows, &mut held.leaving, kit);
+                draw_rows(ui, body, answered, &mut rows, &mut held.leaving, kit);
+                if !inline_waiting.is_empty() {
+                    crate::waiting::inline_list(ui, kit.app, inline_waiting);
+                }
             },
         );
         ui.add_space(SPACE_24 + shift);
@@ -490,7 +523,7 @@ fn blocks(ui: &mut Ui, nodes: &[ViewNode], id: Id, kit: &mut Kit) {
     let motion = kit.motion;
     let space = ui.spacing().item_spacing.y;
     rows.begin(ui, space, groups(nodes).map(|group| group[0].id.as_str()));
-    draw_rows(ui, nodes, &mut rows, &mut None, kit);
+    draw_rows(ui, nodes, &[], &mut rows, &mut None, kit);
     kit.motion = Motion {
         moves: kit.motion.moves,
         ..motion
@@ -551,6 +584,7 @@ impl Skips {
 fn draw_rows(
     ui: &mut Ui,
     nodes: &[ViewNode],
+    answered: &[app_core::AnsweredChoice],
     rows: &mut Rows,
     leaving: &mut Option<Leaving>,
     kit: &mut Kit,
@@ -575,6 +609,25 @@ fn draw_rows(
     let mut last: Option<&ViewNode> = None;
     for group in groups(nodes) {
         let node = &group[0];
+        if group.len() == 1
+            && matches!(
+                node.kind,
+                ViewKind::Message {
+                    author: MessageAuthor::You,
+                    ..
+                }
+            )
+            && answered.iter().any(|item| item.user_message_id == node.id)
+        {
+            continue;
+        }
+        let settled_choice = if group.len() == 1 && matches!(node.kind, ViewKind::Markdown(_)) {
+            node.id
+                .strip_suffix("-question")
+                .and_then(|ask_id| answered.iter().find(|item| item.ask_message_id == ask_id))
+        } else {
+            None
+        };
         let is_message = matches!(node.kind, ViewKind::Message { .. });
         let gone = leaving.as_mut().is_some_and(|leaving| {
             leaving.after.as_deref() == last.map(|last| last.id.as_str())
@@ -617,6 +670,8 @@ fn draw_rows(
             kit.motion.grows = false;
             if let Some(size) = skipped {
                 ui.allocate_space(size);
+            } else if let Some(choice) = settled_choice {
+                crate::waiting::answered_choice_card(ui, choice, ui.available_width());
             } else if let [node] = group {
                 super::node(ui, node, kit);
                 if yours(node) {

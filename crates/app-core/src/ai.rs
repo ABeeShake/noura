@@ -157,7 +157,7 @@ use plugin_host::{
     AiChat, AiChats, AiFailure, AiMessage, AiMessageKind, AiMessageStatus, AiProvider, AiRequest,
     AiRetention, AiRun, AiRunStatus, AiToolCall, AiToolDefinition, AiToolResult, ServiceError,
 };
-pub use questions::AiQuestion;
+pub use questions::{AiQuestion, AnsweredChoice};
 use tools::PLUGIN_DISABLED;
 pub(crate) use tools::ToolBox;
 pub use tools::{AiToolDetail, AiToolPrompt};
@@ -809,6 +809,8 @@ pub(crate) struct Ai {
     approval_sheet: Mutex<Option<(String, String)>>,
     /// A window you work in shows Waiting for you.
     waiting_on_screen: std::sync::Mutex<Vec<waiting::WaitingScope>>,
+    /// Chats and Orbs whose latest turn finished while not currently viewed.
+    unread_finished: Mutex<notices::UnreadFinished>,
     /// What Orbs' notifications already told you.
     notices: Mutex<notices::Sent>,
     /// What you clicked in Orbs' notifications, oldest first, for the next
@@ -1052,6 +1054,7 @@ impl Ai {
             orb_review: Mutex::new(None),
             approval_sheet: Mutex::new(None),
             waiting_on_screen: std::sync::Mutex::default(),
+            unread_finished: Mutex::new(notices::UnreadFinished::default()),
             notices: Mutex::new(notices::Sent::default()),
             chosen_notices: Arc::new(Mutex::new(Vec::new())),
             chatgpt: Mutex::new(chatgpt::Flow::default()),
@@ -2140,9 +2143,54 @@ impl Ai {
         waits
     }
 
-    /// Note where a window you work in shows Waiting for you.
+    /// Note where a window you work in shows Waiting for you, clearing any
+    /// unread finished badge for conversations visible right now.
     pub(crate) fn set_waiting_on_screen(&self, shown: Vec<waiting::WaitingScope>) {
+        let mut changed = false;
+        {
+            let mut unread = lock(&self.unread_finished);
+            for scope in &shown {
+                if let waiting::WaitingScope::In(id) = scope {
+                    changed |= unread.clear(id);
+                }
+            }
+        }
         *lock(&self.waiting_on_screen) = shown;
+        if changed {
+            self.changed();
+        }
+    }
+
+    /// Whether `id` on `page_id` (Chat or Orbs) has an unread finished turn.
+    pub(crate) fn is_unread_finished(&self, page_id: &str, id: &str) -> bool {
+        lock(&self.unread_finished).contains(page_id, id)
+    }
+
+    /// Whether any conversation on `page_id` (Chat or Orbs) has an unread finished turn.
+    pub(crate) fn has_unread_finished(&self, page_id: &str) -> bool {
+        lock(&self.unread_finished).any_on(page_id)
+    }
+
+    /// Mark `id` on `page_id` as having finished a turn unread unless it is
+    /// currently visible in a focused window.
+    pub(crate) fn mark_finished_unread(&self, page_id: &str, id: &str) {
+        let shown = lock(&self.waiting_on_screen)
+            .iter()
+            .any(|scope| matches!(scope, waiting::WaitingScope::In(open) if open == id));
+        if shown {
+            return;
+        }
+        if lock(&self.unread_finished).mark(page_id, id.to_owned()) {
+            self.changed();
+        }
+    }
+
+    /// Clear any unread finished mark for `id`.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn clear_finished_unread(&self, id: &str) {
+        if lock(&self.unread_finished).clear(id) {
+            self.changed();
+        }
     }
 
     /// Show `prompt` as the approval sheet until you answer it.
