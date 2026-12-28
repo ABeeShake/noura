@@ -57,18 +57,113 @@ fn is_delimiter(line: &str, closing: bool) -> bool {
     rest.is_some_and(|rest| rest.chars().all(|ch| ch == ' ' || ch == '\t'))
 }
 
-/// The opening and closing lines of the frontmatter `text` starts with,
-/// when its closing line ends within the lookahead.
+/// Whether `line` starts a YAML mapping entry (`key: value`, `key:`, or a
+/// quoted key followed by `:`).
+fn is_yaml_mapping_key(line: &str) -> bool {
+    let mut chars = line.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return false;
+    };
+    if first == '"' || first == '\'' {
+        let mut closed = None;
+        let mut escaped = false;
+        while let Some((idx, ch)) = chars.next() {
+            if first == '"' {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    closed = Some(idx + ch.len_utf8());
+                    break;
+                }
+            } else if ch == '\'' {
+                if chars.clone().next().is_some_and(|(_, next)| next == '\'') {
+                    chars.next();
+                } else {
+                    closed = Some(idx + ch.len_utf8());
+                    break;
+                }
+            }
+        }
+        let Some(after_quote) = closed else {
+            return false;
+        };
+        let rest = line[after_quote..].trim_start_matches([' ', '\t']);
+        return rest
+            .strip_prefix(':')
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '\t']));
+    }
+    if first.is_whitespace()
+        || matches!(
+            first,
+            '-' | '?'
+                | ':'
+                | ','
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '#'
+                | '&'
+                | '*'
+                | '!'
+                | '|'
+                | '>'
+                | '%'
+                | '@'
+                | '`'
+        )
+    {
+        return false;
+    }
+    let bytes = line.as_bytes();
+    bytes.iter().enumerate().any(|(idx, &byte)| {
+        byte == b':'
+            && matches!(bytes.get(idx + 1), None | Some(b' ' | b'\t'))
+            && !line[..idx].trim_end_matches([' ', '\t']).is_empty()
+    })
+}
+
+/// Whether `line` can appear inside a YAML frontmatter mapping block.
+fn is_frontmatter_content_line(line: &str, has_key: &mut bool) -> bool {
+    if line.trim().is_empty() || line.starts_with('#') {
+        return true;
+    }
+    if line.starts_with([' ', '\t']) {
+        return *has_key;
+    }
+    if *has_key && (line == "-" || line.starts_with("- ") || line.starts_with("-\t")) {
+        return true;
+    }
+    if is_yaml_mapping_key(line) {
+        *has_key = true;
+        return true;
+    }
+    false
+}
+
+/// The opening and closing lines of the YAML frontmatter `text` starts
+/// with, when its closing line ends within the lookahead and the lines
+/// between them look like a YAML mapping (at least one `key:` entry and no
+/// prose lines).
 pub fn frontmatter_lines(text: &str) -> Option<(Range<usize>, Range<usize>)> {
     let mut lines = lines(text);
     let open = lines.next()?;
     if !is_delimiter(&text[open.clone()], false) {
         return None;
     }
-    lines
-        .take_while(|line| line.end <= LOOKAHEAD)
-        .find(|line| is_delimiter(&text[line.clone()], true))
-        .map(|close| (open, close))
+    let mut has_key = false;
+    for line in lines.take_while(|line| line.end <= LOOKAHEAD) {
+        let slice = &text[line.clone()];
+        if is_delimiter(slice, true) {
+            return has_key.then_some((open, line));
+        }
+        if !is_frontmatter_content_line(slice, &mut has_key) {
+            return None;
+        }
+    }
+    None
 }
 
 /// Rewrites the frontmatter `text` starts with so comrak reads it as a
@@ -298,12 +393,12 @@ fn distant_display_math<'a>(
         .collect()
 }
 
-/// The text comrak parses for a note's `text`: frontmatter reads as a code
-/// block, and lines inside `$$` math that closes within the lookahead stay
-/// inside it. Bytes change only to other ASCII bytes, so every offset and
-/// line stays put.
-fn comrak_source(mut text: String) -> String {
-    let frontmatter = mask_frontmatter(&mut text);
+/// The text comrak parses for a note's `text`: when `frontmatter` is
+/// enabled, frontmatter reads as a code block, and lines inside `$$` math
+/// that closes within the lookahead stay inside it. Bytes change only to
+/// other ASCII bytes, so every offset and line stays put.
+fn comrak_source(mut text: String, frontmatter: bool) -> String {
+    let frontmatter = frontmatter.then(|| mask_frontmatter(&mut text)).flatten();
     if memchr::memmem::find(text.as_bytes(), b"$$").is_some() {
         mask_display_math(&mut text, frontmatter.map_or(0, |range| range.end));
     }
@@ -325,10 +420,11 @@ fn unpair(text: String, math: &[Range<usize>]) -> String {
 const DISTANT_MATH_PASSES: usize = 4;
 
 /// Parses a note's `text` into an [`Ast`] the way the editor reads it:
-/// frontmatter reads as a code block, and `$$` math whose closing signs sit
-/// past the lookahead reads as ordinary Markdown.
-pub(crate) fn parse_ast(text: String, options: &Options, text_seq: u64) -> Ast {
-    let mut ast = Ast::parse(comrak_source(text), options, text_seq);
+/// frontmatter reads as a code block when `frontmatter` is enabled, and
+/// `$$` math whose closing signs sit past the lookahead reads as ordinary
+/// Markdown.
+pub(crate) fn parse_ast(text: String, options: &Options, text_seq: u64, frontmatter: bool) -> Ast {
+    let mut ast = Ast::parse(comrak_source(text, frontmatter), options, text_seq);
     let mut unpaired = Vec::new();
     for _ in 0..DISTANT_MATH_PASSES {
         let distant =
@@ -355,8 +451,9 @@ pub(crate) fn update_ast(
     text: String,
     options: &Options,
     text_seq: u64,
+    frontmatter: bool,
 ) -> Option<Reparsed> {
-    let source = comrak_source(text);
+    let source = comrak_source(text, frontmatter);
     let carried = carry_distant_math(ast, &source)?;
     let math: Vec<Range<usize>> = carried.iter().map(|(math, _)| math.clone()).collect();
     let reparsed = ast.update(unpair(source, &math), options, text_seq);
@@ -456,7 +553,7 @@ impl MdDoc {
     /// the [`Arena`].
     pub fn parse<'a>(&self, arena: &'a Arena<'a>) -> &'a AstNode<'a> {
         let options = Self::comrak_options();
-        let mut text = comrak_source(self.buffer.current.text_with("\n"));
+        let mut text = comrak_source(self.buffer.current.text_with("\n"), self.frontmatter);
         let mut root = comrak::parse_document(arena, &text, &options);
         let undo = |root: &'a AstNode<'a>, text: &str| {
             let starts = line_starts(text);
@@ -481,10 +578,14 @@ impl MdDoc {
     }
 
     /// The range of the frontmatter the note starts with, delimiters
-    /// included, when it closes within the lookahead.
+    /// included, when frontmatter parsing is enabled and it closes within
+    /// the lookahead.
     pub fn frontmatter_range(
         &self,
     ) -> Option<(crate::offset_types::Grapheme, crate::offset_types::Grapheme)> {
+        if !self.frontmatter {
+            return None;
+        }
         let text = self.buffer.current.text();
         let (open, close) = frontmatter_lines(text)?;
         Some(self.range_to_char((open.start.into(), close.end.into())))
@@ -511,10 +612,40 @@ mod tests {
             frontmatter_lines("---\na: 1\n---\nbody"),
             Some((0..3, 9..12))
         );
-        assert_eq!(frontmatter_lines("--- \na\n... \n"), Some((0..4, 7..11)));
+        assert_eq!(
+            frontmatter_lines("--- \na: 1\n... \n"),
+            Some((0..4, 10..14))
+        );
         assert_eq!(frontmatter_lines("---\na: 1\n"), None);
-        assert_eq!(frontmatter_lines("----\na\n---\n"), None);
-        assert_eq!(frontmatter_lines("...\na\n---\n"), None);
-        assert_eq!(frontmatter_lines("x\n---\na\n---\n"), None);
+        assert_eq!(frontmatter_lines("----\na: 1\n---\n"), None);
+        assert_eq!(frontmatter_lines("...\na: 1\n---\n"), None);
+        assert_eq!(frontmatter_lines("x\n---\na: 1\n---\n"), None);
+
+        // Dividers around non-YAML prose or empty blocks are not frontmatter.
+        for text in [
+            "---\n\nFirst passage.\n\n---\nSecond passage\n",
+            "---\nHello world\n---\n",
+            "---\n# Heading\n---\n",
+            "---\n---\n",
+            "---\n\n---\n",
+            "---\n- item 1\n- item 2\n---\n",
+            "---\n**Important**: read this\n---\n",
+            "---\nhttps://example.com\n---\n",
+            "---\nNote: one\n\nSecond paragraph\n---\n",
+        ] {
+            assert_eq!(frontmatter_lines(text), None, "{text:?}");
+        }
+
+        // Valid YAML mappings remain frontmatter.
+        for text in [
+            "---\n\"a: b\": 1\n---\n",
+            "---\n'a''b': 1\n---\n",
+            "---\ntags:\n- a\n- b\n---\n",
+            "---\nlist:\n  - one\n---\n",
+            "---\nsummary: |\n  line 1\n\n  line 2\n---\n",
+            "---\n# comment\ntitle: Plan\n---\n",
+        ] {
+            assert!(frontmatter_lines(text).is_some(), "{text:?}");
+        }
     }
 }

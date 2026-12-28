@@ -124,6 +124,43 @@ fn a_file_with_a_lone_carriage_return_in_its_frontmatter_opens_in_the_preview() 
     );
 }
 
+/// A managed note's body can start with a divider or even a block shaped
+/// like YAML without Noura reading it as frontmatter or changing its bytes.
+#[test]
+fn a_managed_note_starting_with_dividers_opens_in_the_preview_and_keeps_its_bytes() {
+    let app_data = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let folder = parent.path().join("Garden");
+    let prose = "---\nid: note_01jbcdefghjkmnpqrstvwxyz0b\ntype: note\n\
+                 created: 2026-10-20T10:00:00Z\nupdated: 2026-10-20T10:00:00Z\n\
+                 ---\n---\n\nFirst passage\n\n---\n\nSecond passage\n";
+    let yaml_like = "---\nid: note_01jbcdefghjkmnpqrstvwxyz0c\ntype: note\n\
+                     created: 2026-10-20T10:00:00Z\nupdated: 2026-10-20T10:00:00Z\n\
+                     ---\n---\ntitle: Looks like YAML\n---\n\nBody\n";
+    let mut harness = opened_with(
+        app_data.path(),
+        &folder,
+        &[("Prose.md", prose), ("YamlLike.md", yaml_like)],
+    );
+
+    harness
+        .get_by_role_and_label(Role::TreeItem, "Docs")
+        .click();
+    harness.run_steps(4);
+    for (label, file, expected) in [
+        ("Prose", "Docs/Prose.md", prose),
+        ("YamlLike", "Docs/YamlLike.md", yaml_like),
+    ] {
+        harness.get_by_role_and_label(Role::TreeItem, label).click();
+        harness.run_steps(4);
+        harness.get_by_role_and_label(Role::Document, "Note text");
+        assert_eq!(
+            std::fs::read_to_string(folder.join(file)).unwrap(),
+            expected
+        );
+    }
+}
+
 #[test]
 fn f2_moves_from_the_text_to_the_name_and_enter_renames_the_file() {
     let app_data = tempfile::tempdir().unwrap();

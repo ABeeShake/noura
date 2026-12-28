@@ -122,7 +122,7 @@ fn display_math_closed_past_the_lookahead_is_ordinary_markdown() {
 /// from the line above.
 #[test]
 fn a_lone_carriage_return_in_frontmatter_shifts_nothing_after_it() {
-    let text = "---\na\rb\n---\n> [!note] A\n> body\n";
+    let text = "---\na: 1\rb: 2\n---\n> [!note] A\n> body\n";
 
     let found: Vec<(ConstructKind, &str, Option<String>)> = constructs(text)
         .into_iter()
@@ -138,7 +138,7 @@ fn a_lone_carriage_return_in_frontmatter_shifts_nothing_after_it() {
     assert_eq!(
         found,
         vec![
-            (ConstructKind::Frontmatter, "---\na\rb\n---", None),
+            (ConstructKind::Frontmatter, "---\na: 1\rb: 2\n---", None),
             (
                 ConstructKind::Callout,
                 "> [!note] A\n> body",
@@ -146,4 +146,103 @@ fn a_lone_carriage_return_in_frontmatter_shifts_nothing_after_it() {
             ),
         ]
     );
+}
+
+#[test]
+fn leading_divider_with_prose_is_not_frontmatter() {
+    use editor_core::comrak::{Arena, nodes::NodeValue};
+
+    let text = "---\n\nFirst passage\n\n---\n\nSecond passage\n";
+    let mut doc = MdDoc::new(text);
+    assert_eq!(doc.frontmatter_range(), None);
+    let found = doc.constructs();
+    assert!(
+        !found
+            .iter()
+            .any(|construct| construct.kind == ConstructKind::Frontmatter),
+        "{found:?}"
+    );
+    assert!(
+        !found
+            .iter()
+            .any(|construct| construct.kind == ConstructKind::CodeBlock),
+        "{found:?}"
+    );
+
+    let arena = Arena::new();
+    let root = doc.parse(&arena);
+    let breaks = root
+        .descendants()
+        .filter(|node| matches!(node.data.borrow().value, NodeValue::ThematicBreak))
+        .count();
+    let code_blocks = root
+        .descendants()
+        .filter(|node| matches!(node.data.borrow().value, NodeValue::CodeBlock(_)))
+        .count();
+    assert_eq!(breaks, 2);
+    assert_eq!(code_blocks, 0);
+}
+
+#[test]
+fn frontmatter_disabled_treats_leading_yaml_block_as_dividers() {
+    use editor_core::comrak::{Arena, nodes::NodeValue};
+
+    let text = "---\ntitle: Plan\n---\n\nBody\n";
+    let mut doc = MdDoc::new(text);
+    doc.frontmatter = false;
+    assert_eq!(doc.frontmatter_range(), None);
+    let found = doc.constructs();
+    assert!(
+        !found
+            .iter()
+            .any(|construct| construct.kind == ConstructKind::Frontmatter),
+        "{found:?}"
+    );
+    assert!(
+        !found
+            .iter()
+            .any(|construct| construct.kind == ConstructKind::CodeBlock),
+        "{found:?}"
+    );
+
+    let arena = Arena::new();
+    let root = doc.parse(&arena);
+    assert!(
+        !root
+            .descendants()
+            .any(|node| matches!(node.data.borrow().value, NodeValue::CodeBlock(_)))
+    );
+}
+
+#[test]
+fn in_place_parse_with_frontmatter_disabled_matches_full_parse() {
+    use editor_core::input::{Event, Location, NoLayout, Region};
+
+    let body = "Paragraph line.\n\n".repeat(40);
+    let text = format!("---\ntitle: Plan\n---\n\n{body}");
+    let mut doc = MdDoc::new(&text);
+    doc.frontmatter = false;
+    doc.set_large_note_bytes(0);
+    doc.hold_background_parses(true);
+    let at = text.find("Paragraph").unwrap();
+    doc.apply(
+        [
+            Event::Select {
+                region: Region::Location(Location::Grapheme(Grapheme(at))),
+            },
+            Event::Replace {
+                region: Region::Selection,
+                text: "Edited ".to_owned(),
+                advance_cursor: true,
+            },
+        ],
+        &NoLayout,
+    );
+    assert_eq!(doc.frontmatter_range(), None);
+
+    let mut fresh = MdDoc::new(doc.text());
+    fresh.frontmatter = false;
+    assert_eq!(doc.constructs(), fresh.constructs());
+    assert_eq!(doc.bounds.frontmatter, None);
+    assert_eq!(fresh.bounds.frontmatter, None);
 }
